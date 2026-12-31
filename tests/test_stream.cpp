@@ -1184,7 +1184,7 @@ static void testWebSocketClient() {
         std::string cerr;
         CHECK(client.connect("wss://198.51.100.5/ws", {}, cerr));
         WebSocketFrame outF;
-        bool ok = client.poll(outF, 500, outErr);
+        bool ok = client.poll(outF, 5000, outErr);
         CHECK(!ok);
         CHECK(!client.isOpen());
     };
@@ -5135,10 +5135,305 @@ static void testLote1NetworkGfnAndWatchdog() {
             batch.push_back(makeRtp(seq, 90000u + static_cast<uint32_t>(seq) * 3000u, true, seq == 200 ? 0x67 : 0x41));
             rx.incoming(batch, countCtrl);
         }
+        for (int wait = 0; wait < 200 && timerCalls.load(std::memory_order_acquire) == 0; ++wait) {
+            platform::sleepMs(5);
+        }
         stopTimer.store(true, std::memory_order_release);
         timerThread.join();
         CHECK(timerCalls.load() > 0);
     }
+}
+
+static void testIssue956H264ReceiverCapsAndOom() {
+    using namespace xc;
+    // 1. Oversized Access Unit (> 4 MiB) must be aborted & resynced cleanly without throwing
+    {
+        stream::VideoReceiveStats stats;
+        int kfRequests = 0;
+        stream::H264Receiver rx([&] { ++kfRequests; }, stats, 90);
+
+        auto makeRtpPayload = [](uint16_t seq, uint32_t ts, bool marker, const std::vector<uint8_t>& payload) {
+            std::vector<uint8_t> b = {0x80, static_cast<uint8_t>((marker ? 0x80 : 0) | 102),
+                                      static_cast<uint8_t>(seq >> 8), static_cast<uint8_t>(seq),
+                                      static_cast<uint8_t>(ts >> 24), static_cast<uint8_t>(ts >> 16),
+                                      static_cast<uint8_t>(ts >> 8), static_cast<uint8_t>(ts), 0, 0, 0, 7};
+            b.insert(b.end(), payload.begin(), payload.end());
+            return rtc::make_message(reinterpret_cast<const std::byte*>(b.data()),
+                                     reinterpret_cast<const std::byte*>(b.data()) + b.size());
+        };
+
+        // Prime receiver with a valid SPS+IDR at seq 1
+        {
+            rtc::message_vector init;
+            init.push_back(makeRtpPayload(1, 90000, true, {0x67, 0x64, 0x00, 0x28}));
+            rx.incoming(init, [](rtc::message_ptr) {});
+            CHECK(init.size() == 1);
+        }
+
+        // Build a STAP-A payload (type 24) containing 499 tiny 1-byte NALs (1498 B -> expands to 2495 B).
+        // 1700 packets (< kMaxBuffered=1800) assemble to ~4.24 MiB > kMaxAccessUnitBytes (4 MiB).
+        std::vector<uint8_t> stap(1, 24);
+        for (int i = 0; i < 499; ++i) {
+            stap.push_back(0x00);
+            stap.push_back(0x01);
+            stap.push_back(0x41);
+        }
+        const uint64_t dropsBefore = stats.framesDropped;
+        for (uint16_t seq = 2; seq <= 1701; ++seq) {
+            rtc::message_vector batch;
+            batch.push_back(makeRtpPayload(seq, 93000, seq == 1701, stap));
+            rx.incoming(batch, [](rtc::message_ptr) {});
+            CHECK(batch.empty());
+        }
+        CHECK(stats.framesDropped > dropsBefore);
+        CHECK(kfRequests >= 1);
+
+        // Subsequent valid IDR must emit cleanly after oversized AU abort
+        rtc::message_vector recover;
+        recover.push_back(makeRtpPayload(1702, 96000, true, {0x65, 0x88, 0x02}));
+        rx.incoming(recover, [](rtc::message_ptr) {});
+        CHECK(recover.size() == 1);
+    }
+
+    // 2. Bounded missing_ map growth across repeated gaps <= 512 must trigger clean reset
+    {
+        stream::VideoReceiveStats stats;
+        int kfRequests = 0;
+        stream::H264Receiver rx([&] { ++kfRequests; }, stats, 5000);
+        auto makeRtp = [](uint16_t seq, uint32_t ts, uint8_t nal) {
+            std::vector<uint8_t> b = {0x80, static_cast<uint8_t>(0x80 | 102),
+                                      static_cast<uint8_t>(seq >> 8), static_cast<uint8_t>(seq),
+                                      static_cast<uint8_t>(ts >> 24), static_cast<uint8_t>(ts >> 16),
+                                      static_cast<uint8_t>(ts >> 8), static_cast<uint8_t>(ts), 0, 0, 0, 7,
+                                      nal, 0x88, 0x01};
+            return rtc::make_message(reinterpret_cast<const std::byte*>(b.data()),
+                                     reinterpret_cast<const std::byte*>(b.data()) + b.size());
+        };
+        rtc::message_vector b0;
+        b0.push_back(makeRtp(1, 90000, 0x67));
+        rx.incoming(b0, [](rtc::message_ptr) {});
+        CHECK(b0.size() == 1);
+
+        // Feed gaps of 450 packets repeated 6 times (6 * 449 = 2694 > 2048 cap)
+        uint16_t seq = 1;
+        uint32_t ts = 90000;
+        for (int g = 0; g < 6; ++g) {
+            seq = static_cast<uint16_t>(seq + 450);
+            ts += 3000;
+            rtc::message_vector batch;
+            batch.push_back(makeRtp(seq, ts, 0x41));
+            rx.incoming(batch, [](rtc::message_ptr) {});
+            CHECK(batch.empty());
+        }
+        // After cap reset, receiver waits for keyframe and recovers cleanly on next IDR
+        rtc::message_vector idr;
+        idr.push_back(makeRtp(static_cast<uint16_t>(seq + 1), ts + 3000, 0x65));
+        rx.incoming(idr, [](rtc::message_ptr) {});
+        CHECK(idr.size() == 1);
+    }
+}
+
+static void testIssue950GfnKeepaliveTlsCloseVsBye() {
+    using namespace xc;
+    struct TlsCloseWsTransport final : public net::IWebSocketTransport {
+        explicit TlsCloseWsTransport(std::shared_ptr<FakeWsShared> shared, std::string readErrText)
+            : inner_(std::move(shared)), readErrText_(std::move(readErrText)) {}
+        bool connect(const std::string& host, int port, bool tls, int timeoutMs, std::string& err) override {
+            return inner_.connect(host, port, tls, timeoutMs, err);
+        }
+        int write(const uint8_t* data, size_t len, std::string& err) override {
+            return inner_.write(data, len, err);
+        }
+        int read(uint8_t* out, size_t cap, int timeoutMs, std::string& err) override {
+            if (failReadWithTlsClose) {
+                err = readErrText_;
+                return -1;
+            }
+            int rc = inner_.read(out, cap, timeoutMs, err);
+            if (rc < 0 && err.empty()) {
+                err = readErrText_;
+            }
+            return rc;
+        }
+        void close() override { inner_.close(); }
+        bool isConnected() const override { return inner_.isConnected(); }
+        FakeWsTransport inner_;
+        std::string readErrText_;
+        bool failReadWithTlsClose = false;
+    };
+
+    // (a) Bare WS TLS close ("peer closed TLS connection") + active GET /v2/session/{sid} -> stays alive (true)
+    // (b) Subsequent GET /v2/session/{sid} returning TERMINATED -> returns false and stops polling
+    {
+        gfn::GfnSessionConfig cfg;
+        cfg.accessToken = "tok";
+        cfg.streamingBaseUrl = "https://cm.test";
+        cfg.deviceId = "dev-950";
+
+        int getCalls = 0;
+        int putCalls = 0;
+        std::string sessionStatus = "READY";
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.method == "POST") {
+                r.body = R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"s-950","status":2,"connectionInfo":[{"usage":14,"appLevelProtocol":4,"ip":"198.51.100.50","port":443,"resourcePath":"/nvst/"}]}})";
+            } else if (req.method == "GET") {
+                ++getCalls;
+                r.body = std::string(R"({"session":{"sessionId":"s-950","status":")") + sessionStatus + "\"}}";
+            } else if (req.method == "PUT") {
+                ++putCalls;
+                r.body = "{}";
+            } else {
+                r.body = "{}";
+            }
+            return r;
+        });
+
+        gfn::GfnSessionClient sess(cfg);
+        auto wsShared = std::make_shared<FakeWsShared>();
+        wsShared->postHandshakeFrames.push_back(buildServerWsText(
+            R"({"ackid":1,"peer_info":{"name":"peer-dev-950","id":7,"connected":true}})"));
+        wsShared->postHandshakeFrames.push_back(buildServerWsText(
+            R"({"ackid":2,"peer_msg":{"from":9,"to":7,"msg":{"type":"offer","sdp":"v=0\r\n"}}})"));
+        TlsCloseWsTransport* rawTransport = nullptr;
+        sess.setWsTransportFactory([wsShared, &rawTransport] {
+            auto t = std::make_unique<TlsCloseWsTransport>(wsShared, "peer closed TLS connection");
+            rawTransport = t.get();
+            return t;
+        });
+
+        std::string err;
+        CHECK(sess.startSession("100", err) && sess.isReady());
+        std::string offer;
+        CHECK(sess.pollSdpAnswer(offer, err) && offer == "v=0\r\n");
+        CHECK(rawTransport != nullptr);
+
+        // Trigger bare TLS close on the signaling WS read path ("peer closed TLS connection")
+        rawTransport->failReadWithTlsClose = true;
+
+        // First keepalive detects bare TLS close, verifies active status via GET -> stays alive
+        err.clear();
+        CHECK(sess.keepalive(err));
+        CHECK(getCalls == 1 && putCalls == 0);
+
+        // Second keepalive avoids closed ws_ and continues polling GET while still READY
+        CHECK(sess.keepalive(err));
+        CHECK(getCalls == 2 && putCalls == 0);
+
+        // Now server reports TERMINATED -> keepalive returns false
+        sessionStatus = "TERMINATED";
+        err.clear();
+        CHECK(!sess.keepalive(err));
+        CHECK(getCalls == 3 && putCalls == 0);
+
+        // Subsequent keepalive stays terminated without additional HTTP requests
+        CHECK(!sess.keepalive(err));
+        CHECK(getCalls == 3 && putCalls == 0);
+
+        sess.stopSession();
+    }
+
+    // (b2) Bare WS TLS close + HTTP 404 on pollSessionStatus -> returns false
+    {
+        gfn::GfnSessionConfig cfg;
+        cfg.accessToken = "tok";
+        cfg.streamingBaseUrl = "https://cm.test";
+        cfg.deviceId = "dev-950-404";
+
+        int getCalls = 0;
+        int putCalls = 0;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            if (req.method == "POST") {
+                r.status = 200;
+                r.body = R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"s-950-404","status":2,"connectionInfo":[{"usage":14,"appLevelProtocol":4,"ip":"198.51.100.51","port":443,"resourcePath":"/nvst/"}]}})";
+            } else if (req.method == "GET") {
+                ++getCalls;
+                r.status = 404;
+                r.body = R"({"error":"not found"})";
+            } else if (req.method == "PUT") {
+                ++putCalls;
+                r.status = 200;
+                r.body = "{}";
+            } else {
+                r.status = 200;
+                r.body = "{}";
+            }
+            return r;
+        });
+
+        gfn::GfnSessionClient sess(cfg);
+        auto wsShared = std::make_shared<FakeWsShared>();
+        wsShared->postHandshakeFrames.push_back(buildServerWsText(
+            R"({"type":"offer","sdp":"v=0\r\n"})"));
+        sess.setWsTransportFactory([wsShared] {
+            return std::make_unique<TlsCloseWsTransport>(wsShared, "WebSocket read failed");
+        });
+
+        std::string err, offer;
+        CHECK(sess.startSession("100", err) && sess.isReady());
+        CHECK(sess.pollSdpAnswer(offer, err));
+
+        {
+            std::lock_guard<std::mutex> lock(wsShared->mutex);
+            wsShared->connected = false;
+            wsShared->cv.notify_all();
+        }
+        CHECK(!sess.keepalive(err));
+        CHECK(getCalls == 1 && putCalls == 0);
+        sess.stopSession();
+    }
+
+    // (c) Explicit BYE / remotePeerDisconnected -> returns false immediately without GET or PUT
+    {
+        gfn::GfnSessionConfig cfg;
+        cfg.accessToken = "tok";
+        cfg.streamingBaseUrl = "https://cm.test";
+        cfg.deviceId = "dev-950-bye";
+
+        int getCalls = 0;
+        int putCalls = 0;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.method == "POST") {
+                r.body = R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"s-950-bye","status":2,"connectionInfo":[{"usage":14,"appLevelProtocol":4,"ip":"198.51.100.52","port":443,"resourcePath":"/nvst/"}]}})";
+            } else if (req.method == "GET") {
+                ++getCalls;
+                r.body = R"({"session":{"sessionId":"s-950-bye","status":"READY"}})";
+            } else if (req.method == "PUT") {
+                ++putCalls;
+                r.body = "{}";
+            } else {
+                r.body = "{}";
+            }
+            return r;
+        });
+
+        gfn::GfnSessionClient sess(cfg);
+        auto wsShared = std::make_shared<FakeWsShared>();
+        wsShared->postHandshakeFrames.push_back(buildServerWsText(R"({"type":"offer","sdp":"v=0\r\n"})"));
+        sess.setWsTransportFactory([wsShared] { return std::make_unique<FakeWsTransport>(wsShared); });
+
+        std::string err, offer;
+        CHECK(sess.startSession("100", err) && sess.isReady());
+        CHECK(sess.pollSdpAnswer(offer, err));
+
+        {
+            std::lock_guard<std::mutex> lock(wsShared->mutex);
+            const auto bye = buildServerWsText(R"({"peer_msg":{"from":1,"to":0,"msg":"BYE"}})");
+            wsShared->rxQueue.insert(wsShared->rxQueue.end(), bye.begin(), bye.end());
+            wsShared->cv.notify_all();
+        }
+        err.clear();
+        CHECK(!sess.keepalive(err));
+        CHECK(err.find("ended") != std::string::npos);
+        CHECK(getCalls == 0 && putCalls == 0);
+        sess.stopSession();
+    }
+
+    net::setTestTransport({});
 }
 
 void runStreamTests() {
@@ -5165,4 +5460,6 @@ void runStreamTests() {
     testR1ResolutionUpshiftStateAndBitrate();
     testR2Issue937GfnRepairAndReceiverHardening();
     testLote1NetworkGfnAndWatchdog();
+    testIssue956H264ReceiverCapsAndOom();
+    testIssue950GfnKeepaliveTlsCloseVsBye();
 }

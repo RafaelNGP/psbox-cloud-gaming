@@ -107,12 +107,17 @@ bool SettingsManager::save() {
 }
 
 bool SettingsManager::saveLocked() {
-    std::lock_guard<std::mutex> legacyLock(g_settingsMutex);
-    keepSessionState(settings_, g_settings);
-    const bool ok = settings_.save(path_);
-    g_settings = settings_;
-    g_settingsVersion.store(version_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    return ok;
+    Settings snapshot;
+    std::string savePath;
+    {
+        std::lock_guard<std::mutex> legacyLock(g_settingsMutex);
+        keepSessionState(settings_, g_settings);
+        g_settings = settings_;
+        g_settingsVersion.store(version_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        snapshot = settings_;
+        savePath = path_;
+    }
+    return snapshot.save(savePath);
 }
 
 Settings SettingsManager::get() const {

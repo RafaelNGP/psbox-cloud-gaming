@@ -140,9 +140,13 @@ void skipOfferedUpdate() {
         std::lock_guard<std::mutex> lock(g_releaseMutex);
         tag = g_release.tag;
     }
-    std::lock_guard<std::mutex> lock(g_settingsMutex);
-    g_settings.skippedUpdate = tag;
-    g_settings.save(settingsPath());
+    Settings snapshot;
+    {
+        std::lock_guard<std::mutex> lock(g_settingsMutex);
+        g_settings.skippedUpdate = tag;
+        snapshot = g_settings;
+    }
+    snapshot.save(settingsPath());
     XC_LOGI("update %s: not now", tag.c_str());
 }
 
@@ -223,17 +227,29 @@ void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv, bool enable
     bool active;
     bool saved = true;
     std::optional<Settings> activatedSettings;
+    bool needSavePreview = false;
+    Settings previewSnapshot;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         st.previewRetryAt = g_settings.previewRetryAt;
         if (ok && enablePreview && !g_settings.previewFeatures && !st.previewRetrySeconds(auth::unixNow())) {
             g_settings.previewFeatures = true;
-            saved = g_settings.save(settingsPath());
-            if (!saved) g_settings.previewFeatures = false;
+            needSavePreview = true;
+            previewSnapshot = g_settings;
             refreshSettingsUiLocked();
-            if (saved) activatedSettings = g_settings;
         }
         active = g_settings.previewFeatures;
+    }
+    if (needSavePreview) {
+        saved = previewSnapshot.save(settingsPath());
+        if (saved) {
+            activatedSettings = std::move(previewSnapshot);
+        } else {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            g_settings.previewFeatures = false;
+            refreshSettingsUiLocked();
+            active = g_settings.previewFeatures;
+        }
     }
 
     if (activatedSettings) SettingsManager::instance().syncFrom(*activatedSettings);
@@ -252,12 +268,20 @@ void runSignInCheck(auth::AuthManager& am, xcloud::GssvClient& gssv, bool enable
         // A routine sign-in failure before the Preview check does not impose a wait.
         if (ok) {
             const int64_t retryAt = preview.ok ? 0 : auth::unixNow() + ui::kPreviewRetrySeconds;
-            std::lock_guard<std::mutex> lock(g_settingsMutex);
-            if (g_settings.previewRetryAt != retryAt) {
-                g_settings.previewRetryAt = retryAt;
-                if (!g_settings.save(settingsPath())) preview.detail = ui::tr(ui::Str::PreviewSaveFailed);
+            bool needSaveRetry = false;
+            Settings retrySnapshot;
+            {
+                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                if (g_settings.previewRetryAt != retryAt) {
+                    g_settings.previewRetryAt = retryAt;
+                    needSaveRetry = true;
+                    retrySnapshot = g_settings;
+                }
+                st.previewRetryAt = g_settings.previewRetryAt;
             }
-            st.previewRetryAt = g_settings.previewRetryAt;
+            if (needSaveRetry && !retrySnapshot.save(settingsPath())) {
+                preview.detail = ui::tr(ui::Str::PreviewSaveFailed);
+            }
         }
     }
     XC_LOGI("sign-in check: preview -> %s", preview.ok ? "OK" : "unconfirmed");

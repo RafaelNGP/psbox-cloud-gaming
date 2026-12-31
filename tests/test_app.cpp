@@ -51,6 +51,7 @@
 #include "platform/platform.h"
 #include "platform/secondary_display.h"
 #include "platform/toasts.h"
+#include "stream/gfn_input.h"
 #include "stream/h264_receiver.h"
 #include "stream/input_packet.h"
 #include "stream/stream_session.h"
@@ -58,6 +59,7 @@
 #include "trophy/trophy_registry.h"
 #include "trophy/trophy_sync.h"
 #include "ui/accent_color.h"
+#include "ui/stream_keyboard.h"
 #include "ui/app_ui.h"
 #include "ui/app_ui_internal.h"
 #include "ui/cloud_time.h"
@@ -5138,6 +5140,197 @@ static void testPacoteB2SettingsPersistence() {
     CHECK(back.reduceMotion);
     CHECK(back.loftMusicVolume == 25);
     CHECK(back.voiceVolume == 50);
+    fs::removeFile(path);
+}
+
+static void testIssue936GfnServicePlayErrorFormatting() {
+    const ui::Language prevLang = ui::language();
+    ui::setLanguage(ui::Language::English);
+
+    const std::string limited = ui::formatGfnServicePlayError(
+        "ERROR: GFN session start failed: HTTP 500: STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D");
+    CHECK(!limited.empty());
+    CHECK(limited.find("8A91000D") != std::string::npos);
+    CHECK(limited.find("HTTP 500") == std::string::npos);
+
+    const std::string entitlement = ui::formatGfnServicePlayError(
+        "ERROR: GFN session start failed: HTTP 403: ENTITLEMENT_FAILURE_STATUS 8A910006");
+    CHECK(!entitlement.empty());
+    CHECK(entitlement.find("8A910006") != std::string::npos);
+
+    ui::setLanguage(ui::Language::PortugueseBR);
+    const std::string limitedPt = ui::formatGfnServicePlayError(
+        "ERROR: GFN session start failed: HTTP 500: STREAMING_NOT_ALLOWED_IN_LIMITED_MODE 8A91000D");
+    CHECK(!limitedPt.empty() && limitedPt != limited);
+    CHECK(limitedPt.find("8A91000D") != std::string::npos);
+
+    const std::string entitlementPt = ui::formatGfnServicePlayError(
+        "ERROR: GFN session start failed: HTTP 403: ENTITLEMENT_FAILURE_STATUS 8A910006");
+    CHECK(!entitlementPt.empty() && entitlementPt != entitlement);
+    CHECK(entitlementPt.find("8A910006") != std::string::npos);
+
+    CHECK(ui::formatGfnServicePlayError("ERROR: timed out connecting the stream").empty());
+    ui::setLanguage(prevLang);
+}
+
+static void testIssue942ConcurrentSettingsSave() {
+    using namespace xc::app;
+    const std::string dir = "/tmp/xcloud-tests-942-concurrent";
+    fs::removeTree(dir);
+    fs::makeDirs(dir);
+    const std::string path = dir + "/settings.json";
+
+    auto& mgr = SettingsManager::instance();
+    const std::string prevMgrPath = mgr.path();
+    const Settings prevMgrSettings = mgr.get();
+
+    Settings initial;
+    initial.language = "en";
+    initial.resolution = "1080p";
+    mgr.adoptUser(path, initial);
+
+    constexpr int kThreads = 4;
+    constexpr int kIters = 25;
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&, t] {
+            for (int i = 0; i < kIters; ++i) {
+                Settings snap;
+                {
+                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                    g_settings.gameVolume = 50 + ((t * kIters + i) % 100);
+                    g_settings.sharpness = (t + i) % 4;
+                    snap = g_settings;
+                }
+                if (!snap.save(path)) {
+                    ++failures;
+                }
+                (void)mgr.get();
+            }
+        });
+    }
+    for (auto& th : workers) th.join();
+
+    CHECK(failures.load() == 0);
+    CHECK(!fs::exists(path + ".tmp"));
+
+    Settings loaded;
+    CHECK(loaded.load(path));
+    const Settings mgrSnap = mgr.get();
+    CHECK(mgrSnap.gameVolume >= 50 && mgrSnap.gameVolume < 150);
+    CHECK(loaded.gameVolume >= 50 && loaded.gameVolume < 150);
+
+    mgr.adoptUser(prevMgrPath, prevMgrSettings);
+    fs::removeTree(dir);
+}
+
+static void testIssue951StreamScreenOskLivePumpAndGfnEncoding() {
+    using namespace xc;
+    const ui::Language prevLang = ui::language();
+    ui::setLanguage(ui::Language::English);
+
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+
+    xcloud::GssvClient gssv;
+    app::StreamPlayer player(gssv);
+    std::vector<input::KeyEvent> observedKeys;
+    stream::GfnInputEncoder gfnEnc;
+    std::vector<std::vector<uint8_t>> encodedPackets;
+
+    player.setKbmTestHook([&](const input::KbmInput& kbm) {
+        for (const auto& k : kbm.keys) {
+            observedKeys.push_back(k);
+        }
+        if (!kbm.keys.empty()) {
+            std::vector<stream::KeyFrame> frames;
+            frames.reserve(kbm.keys.size());
+            for (const auto& k : kbm.keys) frames.push_back({k.vk, k.pressed});
+            auto pkts = gfnEnc.encodeKeys(frames, 123456);
+            for (auto& p : pkts) encodedPackets.push_back(std::move(p));
+        }
+    });
+
+    // Simulate StreamScreen's pump contract: pump() runs whenever !menuOpen (both while OSK
+    // is open for live typing and after OSK closes for macro draining); releaseHeld() runs
+    // only when menuOpen == true.
+    ui::StreamKeyboard kb(fonts);
+    auto pumpToPlayer = [&](uint64_t nowMs, bool menuOpen) {
+        input::KbmInput kbm;
+        if (menuOpen) {
+            kb.releaseHeld(kbm.keys);
+        } else {
+            kb.pump(nowMs, kbm.keys);
+        }
+        if (!kbm.keys.empty()) player.sendKbm(kbm);
+    };
+
+    kb.open();
+    CHECK(kb.isOpen());
+
+    // 1. Live typing while OSK is OPEN -> StreamPlayer::sendKbm -> GfnInputEncoder NVST packets
+    bool closed = false;
+    ui::NavInput accept;
+    accept.accept = true;
+    CHECK(kb.handle(accept, closed) && !closed);  // 'q'
+    CHECK(kb.echoText() == "q");
+
+    pumpToPlayer(1000, false);
+    CHECK(kb.isOpen());
+    CHECK(observedKeys.size() == 1 && observedKeys[0].vk == 'Q' && observedKeys[0].pressed);
+    CHECK(encodedPackets.size() == 1 && encodedPackets[0].size() == stream::kNvstKeyPacketSize);
+    // NVST v2 KeyDown packet: type=3 (LE), vk='Q' (BE @ 4..5), scancode=0x10 (BE @ 8..9)
+    CHECK(encodedPackets[0][0] == 3 && encodedPackets[0][5] == 'Q' && encodedPackets[0][9] == 0x10);
+
+    pumpToPlayer(1032, false);
+    CHECK(kb.isOpen());
+    CHECK(observedKeys.size() == 2 && observedKeys[1].vk == 'Q' && !observedKeys[1].pressed);
+    CHECK(encodedPackets.size() == 2 && encodedPackets[1][0] == 4 && encodedPackets[1][5] == 'Q');
+
+    // 2. Macro ".com" drains cleanly AFTER close() without losing strokes
+    observedKeys.clear();
+    encodedPackets.clear();
+    kb.enqueueText(".com", false);
+    kb.close();
+    CHECK(!kb.isOpen());
+    CHECK(kb.hasPending());
+    uint64_t t = 1100;
+    for (int i = 0; i < 32 && kb.hasPending(); ++i) {
+        pumpToPlayer(t, false);
+        t += 32;
+    }
+    CHECK(!kb.hasPending());
+    CHECK(observedKeys.size() == 8);  // 4 KeyDown + 4 KeyUp
+    CHECK(encodedPackets.size() == 8);
+    CHECK(observedKeys[0].vk == 0xBE && observedKeys[0].pressed);
+    CHECK(observedKeys[6].vk == 'M' && observedKeys[6].pressed);
+    CHECK(observedKeys[7].vk == 'M' && !observedKeys[7].pressed);
+
+    // 3. Opening StreamMenu releases held key cleanly via releaseHeld()
+    observedKeys.clear();
+    kb.open();
+    CHECK(kb.handle(accept, closed) && !closed);
+    pumpToPlayer(3000, false);
+    CHECK(observedKeys.size() == 1 && observedKeys[0].vk == 'Q' && observedKeys[0].pressed);
+    pumpToPlayer(3010, true);  // menu opened while key held
+    CHECK(observedKeys.size() == 2 && observedKeys[1].vk == 'Q' && !observedKeys[1].pressed);
+    CHECK(!kb.hasPending());
+
+    // 4. Non-US GFN layout (de-DE '@') encodes Ctrl+Alt+'Q' with accurate PS/2 scancodes
+    observedKeys.clear();
+    encodedPackets.clear();
+    kb.setTargetLayout(ui::StreamKeyboard::targetLayoutForLanguage(ui::Language::German));
+    kb.enqueueText("@", false);
+    pumpToPlayer(4000, false);
+    CHECK(observedKeys.size() == 3);
+    CHECK(observedKeys[0].vk == 0x11 && observedKeys[1].vk == 0x12 && observedKeys[2].vk == 'Q');
+    CHECK(encodedPackets.size() == 3);
+    // Final packet ('Q' KeyDown) carries Ctrl(0x02)|Alt(0x04) = 0x06 modifier mask and scancode 0x10
+    CHECK(encodedPackets[2][7] == 0x06 && encodedPackets[2][9] == 0x10);
+
+    player.setKbmTestHook(nullptr);
+    ui::setLanguage(prevLang);
 }
 
 void runAppTests() {
@@ -5172,4 +5365,7 @@ void runAppTests() {
     testLote3UpdaterAndPlatformResilience();
     testSystemLocaleDefaultDetection();
     testPacoteB2SettingsPersistence();
+    testIssue936GfnServicePlayErrorFormatting();
+    testIssue942ConcurrentSettingsSave();
+    testIssue951StreamScreenOskLivePumpAndGfnEncoding();
 }

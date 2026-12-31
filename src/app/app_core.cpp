@@ -347,6 +347,7 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
             }
             hasStore = true;
         }
+        Settings snapshot;
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             prevProv = g_settings.gfnProvider;
@@ -367,12 +368,13 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
                     storeChanged = true;
                 }
             }
-            g_settings.save(settingsPath());
             g_settingsVersion.fetch_add(1);
             reg = g_settings.gfnRegion;
             store = g_settings.gfnPreferredStore;
             prov = g_settings.gfnProvider;
+            snapshot = g_settings;
         }
+        snapshot.save(settingsPath());
         if (storeChanged) updateGfnStoreFilter(store);
         if (providerChanged) {
             beginGfnProviderSwitch(prevProv, prevReg);
@@ -393,13 +395,15 @@ bool handleAccountAction(const std::string& action, const json::Value& body, std
             return false;
         }
         std::string uid;
+        Settings snapshot;
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             g_settings.psboxDisplayName = name;
             g_settings.ensurePsboxUserId();
             uid = g_settings.psboxUserId;
-            g_settings.save(settingsPath());
+            snapshot = g_settings;
         }
+        snapshot.save(settingsPath());
         updateAccountStatus([&](AccountStatusSnapshot& s) {
             s.psboxDisplayName = name;
             s.psboxUserId = uid;
@@ -553,6 +557,7 @@ bool saveSettings(const ui::SettingsChoice& choice) {
     }
     // Persist settings outside g_settingsMutex so disk/SSD flush never blocks other threads (#942).
     snapshot.save(path);  // warns itself
+    crash::heartbeat();
     XC_LOGI("settings saved: language %s, %s, region %s", snapshot.language.c_str(), snapshot.resolution.c_str(),
             snapshot.region.empty() ? "auto" : snapshot.region.c_str());
     SettingsManager::instance().syncFrom(snapshot);
@@ -1418,12 +1423,12 @@ bool coreStartup() {
                     }
                 }
                 if (changed) {
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     snapshot = g_settings;
                 }
             }
             if (changed) {
+                snapshot.save(settingsPath());
                 SettingsManager::instance().syncFrom(snapshot);
                 if (languageChanged && g_ui) g_ui->invalidate();
                 if (storeChanged || languageChanged) g_command = kReloadLibrary;
@@ -1581,6 +1586,7 @@ bool coreStartup() {
         /*updateStreamMenu=*/[](const json::Value& update) -> bool {
             bool changed = false;
             int padSpeakerVol = -1;
+            Settings snapshot;
             {
                 ui::GameTile tile;
                 {
@@ -1648,12 +1654,13 @@ bool coreStartup() {
                     }
                 }
                 if (changed) {
-                    g_settings.save(settingsPath());
                     refreshSettingsUiLocked();
                     if (g_ui) g_ui->setPerGameSettings(g_settings.perGame);
+                    snapshot = g_settings;
                 }
             }
             if (changed) {
+                snapshot.save(settingsPath());
                 if (padSpeakerVol >= 0) {
                     media::setPadSpeakerVolume(padSpeakerVol);
                 }
@@ -2079,32 +2086,42 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             break;
         }
         case ui::Action::PrefsChanged: {
-            std::lock_guard<std::mutex> lock(g_settingsMutex);
-            g_settings.hidden = ev.hidden;
-            g_settings.favorites = ev.favorites;
-            g_settings.wishlist = ev.wishlist;
-            g_settings.gfnOwned = ev.gfnOwned;
-            g_settings.librarySort = ev.librarySort == ui::LibrarySort::AZ        ? "az"
-                                     : ev.librarySort == ui::LibrarySort::Console ? "console"
-                                                                                   : "recent";
-            g_settings.save(settingsPath());  // warns itself
-            XC_LOGI("prefs saved: %zu hidden, %zu favorites, %zu wishlist, sort %s", g_settings.hidden.size(),
-                    g_settings.favorites.size(), g_settings.wishlist.size(), g_settings.librarySort.c_str());
-            updateLibraryFavorites(g_settings.favorites);
-            updateLibraryWishlist(g_settings.wishlist);
+            Settings snapshot;
+            {
+                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                g_settings.hidden = ev.hidden;
+                g_settings.favorites = ev.favorites;
+                g_settings.wishlist = ev.wishlist;
+                g_settings.gfnOwned = ev.gfnOwned;
+                g_settings.librarySort = ev.librarySort == ui::LibrarySort::AZ        ? "az"
+                                         : ev.librarySort == ui::LibrarySort::Console ? "console"
+                                                                                       : "recent";
+                snapshot = g_settings;
+            }
+            snapshot.save(settingsPath());  // warns itself
+            crash::heartbeat();
+            XC_LOGI("prefs saved: %zu hidden, %zu favorites, %zu wishlist, sort %s", snapshot.hidden.size(),
+                    snapshot.favorites.size(), snapshot.wishlist.size(), snapshot.librarySort.c_str());
+            updateLibraryFavorites(snapshot.favorites);
+            updateLibraryWishlist(snapshot.wishlist);
             break;
         }
         case ui::Action::GameSettingsChanged: {
-            std::lock_guard<std::mutex> lock(g_settingsMutex);
-            std::string key = app::gameProfileKey(ev.game.productId, ev.game.titleId);
-            if (ev.hasGameProfile) {
-                g_settings.perGame[key] = ev.gameProfile;
-                XC_LOGI("per-game profile saved for %s (%s)", ev.game.name.c_str(), key.c_str());
-            } else {
-                g_settings.perGame.erase(key);
-                XC_LOGI("per-game profile reset to default for %s (%s)", ev.game.name.c_str(), key.c_str());
+            Settings snapshot;
+            {
+                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                std::string key = app::gameProfileKey(ev.game.productId, ev.game.titleId);
+                if (ev.hasGameProfile) {
+                    g_settings.perGame[key] = ev.gameProfile;
+                    XC_LOGI("per-game profile saved for %s (%s)", ev.game.name.c_str(), key.c_str());
+                } else {
+                    g_settings.perGame.erase(key);
+                    XC_LOGI("per-game profile reset to default for %s (%s)", ev.game.name.c_str(), key.c_str());
+                }
+                snapshot = g_settings;
             }
-            g_settings.save(settingsPath());  // warns itself
+            snapshot.save(settingsPath());  // warns itself
+            crash::heartbeat();
             break;
         }
         case ui::Action::SettingsChanged:
@@ -2210,6 +2227,7 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             XC_LOGI("settings: restoring factory default settings");
             bool langChanged = false;
             std::string resetPsboxId, resetPsboxName;
+            Settings snapshot;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
                 std::string prevLang = g_settings.language;
@@ -2227,7 +2245,6 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
                 g_settings.ensurePsboxUserId();
                 resetPsboxId = g_settings.psboxUserId;
                 resetPsboxName = g_settings.psboxDisplayName;
-                g_settings.save(settingsPath());
                 langChanged = g_settings.language != prevLang;
                 refreshSettingsUiLocked();
                 if (g_ui) {
@@ -2235,35 +2252,41 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
                     g_ui->setGfnSettings(g_settings.gfnRegion, g_settings.gfnPreferredStore, g_settings.gfnProvider);
                     g_ui->setPsboxDisplayName(g_settings.psboxDisplayName);
                 }
+                snapshot = g_settings;
             }
+            snapshot.save(settingsPath());
+            crash::heartbeat();
             updateAccountStatus([&](AccountStatusSnapshot& s) {
                 s.psboxUserId = resetPsboxId;
                 s.psboxDisplayName = resetPsboxName;
             });
-            ui::setLanguage(ui::languageFromCode(g_settings.language));
-            ui::setReduceMotion(g_settings.reduceMotion);
+            ui::setLanguage(ui::languageFromCode(snapshot.language));
+            ui::setReduceMotion(snapshot.reduceMotion);
             applyControllerSettings();
-            media::setPadSpeakerVolume(g_settings.padSpeakerVolume);
-            media::setLoftMusicVolume(g_settings.loftMusicVolume);
-            media::setVoiceVolume(g_settings.voiceVolume);
+            media::setPadSpeakerVolume(snapshot.padSpeakerVolume);
+            media::setLoftMusicVolume(snapshot.loftMusicVolume);
+            media::setVoiceVolume(snapshot.voiceVolume);
             if (g_core && g_core->streamScreen) {
                 g_core->streamScreen->syncFromSettings();
             }
-            updateLibraryFavorites(g_settings.favorites);
-            updateLibraryWishlist(g_settings.wishlist);
-            updateGfnStoreFilter(g_settings.gfnPreferredStore);
+            updateLibraryFavorites(snapshot.favorites);
+            updateLibraryWishlist(snapshot.wishlist);
+            updateGfnStoreFilter(snapshot.gfnPreferredStore);
             platform::notify(ui::tr(ui::Str::SettingsResetNotice));
             if (langChanged) g_command = kReloadLibrary;
             break;
         }
         case ui::Action::SkipOnboarding: {
+            Settings snapshot;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
                 g_settings.onboardingCompleted = true;
                 g_settings.ensurePsboxUserId();
                 if (g_settings.listsAccount.empty()) g_settings.useListsOf(g_settings.psboxUserId);
-                g_settings.save(settingsPath());
+                snapshot = g_settings;
             }
+            snapshot.save(settingsPath());
+            crash::heartbeat();
             if (g_ui) g_ui->showHome();
             break;
         }
@@ -2291,6 +2314,7 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
         case ui::Action::SaveGfnSettings: {
             std::string reg, store, prov, prevProv, prevReg;
             bool storeChanged = false;
+            Settings snapshot;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
                 prevProv = normalizeGfnProvider(ev.gfnPreviousProvider);
@@ -2310,9 +2334,11 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
                 reg = g_settings.gfnRegion;
                 store = g_settings.gfnPreferredStore;
                 prov = g_settings.gfnProvider;
-                g_settings.save(settingsPath());
                 g_settingsVersion.fetch_add(1);
+                snapshot = g_settings;
             }
+            snapshot.save(settingsPath());
+            crash::heartbeat();
             if (storeChanged) updateGfnStoreFilter(store);
             if (ev.gfnProviderConfirmed) {
                 beginGfnProviderSwitch(prevProv, prevReg);
@@ -2322,13 +2348,16 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
         }
         case ui::Action::SavePsboxDisplayName: {
             std::string uid;
+            Settings snapshot;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
                 g_settings.psboxDisplayName = ev.textInput;
                 g_settings.ensurePsboxUserId();
                 uid = g_settings.psboxUserId;
-                g_settings.save(settingsPath());
+                snapshot = g_settings;
             }
+            snapshot.save(settingsPath());
+            crash::heartbeat();
             updateAccountStatus([&](AccountStatusSnapshot& s) {
                 s.psboxDisplayName = ev.textInput;
                 s.psboxUserId = uid;
@@ -2405,11 +2434,14 @@ bool Core::frame() {
     }
     if (bool on; shell::fullscreenSwitched(on)) {
         // F11 / Alt+Enter on a desktop: the Display mode setting follows.
+        Settings snapshot;
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             g_settings.desktopFullscreen = on;
-            g_settings.save(settingsPath());  // warns itself
+            snapshot = g_settings;
         }
+        snapshot.save(settingsPath());  // warns itself
+        crash::heartbeat();
         g_ui->setFullscreen(on);
     }
     crash::heartbeat();
@@ -2684,11 +2716,14 @@ bool Core::frame() {
         for (const auto& k : kbm.keys) {
             if (!k.pressed || k.vk < '1' || k.vk > '4') continue;
             int player = k.vk - '1';
+            Settings snapshot;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
                 g_settings.keyboardPlayer = player;
-                g_settings.save(settingsPath());
+                snapshot = g_settings;
             }
+            snapshot.save(settingsPath());
+            crash::heartbeat();
             platform::notify(ui::trf(ui::Str::KeyboardPlayer, std::to_string(player + 1)),
                              "keyboard: player " + std::to_string(player + 1));
             padsCheckedAt = 0;  // the players' row at once
@@ -3362,8 +3397,12 @@ void onEnteredBackground() {
     pauseLoftPresence();
 #endif
     {
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        g_settings.save(settingsPath());
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            snapshot = g_settings;
+        }
+        snapshot.save(settingsPath());
     }
     {
         std::lock_guard<std::mutex> pLock(g_playerMutex);
@@ -3399,8 +3438,12 @@ void onSystemPressure(bool terminating) {
     else pauseLoftPresence();
 #endif
     {
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        g_settings.save(settingsPath());
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            snapshot = g_settings;
+        }
+        snapshot.save(settingsPath());
     }
     if (terminating) {
         g_cancel = true;

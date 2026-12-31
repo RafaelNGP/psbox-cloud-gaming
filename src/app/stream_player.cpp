@@ -56,7 +56,13 @@ namespace {
 // Beyond this, start over from a key frame. Generous: the jitter buffer
 // hands over several frames at once after waiting for a retransmission, and
 // decoding without drawing catches up with those in a few milliseconds.
+#if defined(XC_LOW_POWER_GPU)
+constexpr size_t kMaxQueuedFrames = 24;
+#else
 constexpr size_t kMaxQueuedFrames = 90;
+#endif
+constexpr size_t kMaxQueuedVideoBytes = 16u << 20;
+constexpr size_t kVideoFramePoolLimit = 8;
 
 // True when an Annex B access unit holds an IDR slice (NAL type 5).
 bool hasIdrSlice(const std::vector<uint8_t>& au) {
@@ -232,7 +238,33 @@ struct StreamPlayer::Impl {
         uint64_t firstPacketUs = 0;  // its first packet came (before the retransmission wait), 0 unknown
     };
     std::deque<VideoFrame> frames;
+    size_t queuedBytes = 0;
+    std::vector<std::vector<uint8_t>> videoBufferPool_;
     std::atomic<size_t> queuedFrames{0};
+    void recycleVideoBufferLocked(std::vector<uint8_t>&& buf) {
+        buf.clear();
+        if (videoBufferPool_.size() < kVideoFramePoolLimit && buf.capacity() > 0 &&
+            buf.capacity() <= (4u << 20)) {
+            videoBufferPool_.push_back(std::move(buf));
+        }
+    }
+    std::vector<uint8_t> acquireVideoBufferLocked(const uint8_t* d, size_t n) {
+        if (!videoBufferPool_.empty()) {
+            std::vector<uint8_t> buf = std::move(videoBufferPool_.back());
+            videoBufferPool_.pop_back();
+            buf.assign(d, d + n);
+            return buf;
+        }
+        return std::vector<uint8_t>(d, d + n);
+    }
+    void clearQueuedFramesLocked() {
+        for (auto& f : frames) {
+            recycleVideoBufferLocked(std::move(f.data));
+        }
+        frames.clear();
+        queuedBytes = 0;
+        queuedFrames.store(0, std::memory_order_relaxed);
+    }
     std::atomic<bool> running{false};
     std::string endReason;
     stream::SessionEndCause endCause = stream::SessionEndCause::Other;
@@ -412,6 +444,7 @@ struct StreamPlayer::Impl {
         int x = 0, y = 0, width = 0, height = 0;
     };
     std::vector<stream::KeyFrame> pendingKeys;
+    std::function<void(const input::KbmInput&)> kbmTestHook;
     std::vector<stream::MouseFrame> pendingMouse;
     std::vector<PendingMouseAbs> pendingMouseAbs;
 
@@ -954,8 +987,7 @@ struct StreamPlayer::Impl {
                 const uint64_t curResume = crash::resumeCount();
                 if (curResume != lastResumeCount) {
                     lastResumeCount = curResume;
-                    frames.clear();
-                    queuedFrames.store(0, std::memory_order_relaxed);
+                    clearQueuedFramesLocked();
                     lagAwaitingIdr = true;
                     keyframeWanted = true;
                     lock.unlock();
@@ -967,8 +999,12 @@ struct StreamPlayer::Impl {
                     requestKeyframeIfWanted();
                     continue;
                 }
+                if (frame.data.capacity() > 0) {
+                    recycleVideoBufferLocked(std::move(frame.data));
+                }
                 frame = std::move(frames.front());
                 frames.pop_front();
+                queuedBytes -= std::min(queuedBytes, frame.data.size());
                 bool lagReset = false;
                 if (maxLagUs && !lagAwaitingIdr && platform::nowUs() - frame.arrivalUs > maxLagUs) {
                     // Too far behind for this device: the backlog would only add delay.
@@ -981,7 +1017,7 @@ struct StreamPlayer::Impl {
                                 static_cast<unsigned long long>(maxLagUs / 1000u),
                                 frames.size());
                     }
-                    frames.clear();
+                    clearQueuedFramesLocked();
                     keyframeWanted = true;
                     lagAwaitingIdr = true;
                     lagReset = true;
@@ -1063,8 +1099,7 @@ struct StreamPlayer::Impl {
             if (hwRecreate.exchange(false)) {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    frames.clear();
-                    queuedFrames.store(0, std::memory_order_relaxed);
+                    clearQueuedFramesLocked();
                 }
                 inFlight.clear();
                 if (useAsyncPresent) quiescePresent();
@@ -1314,56 +1349,71 @@ struct StreamPlayer::Impl {
                 keyframeWanted = true;
                 return;
             }
-            if (++videoFrames == 1) XC_LOGI("first video frame received: %zu bytes", n);
-            recorder.frame(d, n);
-            const bool isH264 = (activeVideoCodec.load(std::memory_order_relaxed) == media::VideoCodec::H264);
-            if (isH264) shareLoftVideo(d, n, rtpTimestamp);
-            if (!spsProfileLogged && isH264) {
-                // The H.264 profile the server encodes with (from the first SPS).
-                for (size_t i = 0; i + 6 < n; ++i)
-                    if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 && (d[i + 3] & 0x1F) == 7) {
-                        int profile = d[i + 4], level = d[i + 6];
-                        spsProfileLogged = true;
-                        XC_LOGI("video: H.264 profile %d (%s), level %d.%d", profile,
-                                profile == 66 ? "Baseline" : profile == 77 ? "Main" : profile == 100 ? "High" : "?",
-                                level / 10, level % 10);
-                        break;
+            try {
+                if (++videoFrames == 1) XC_LOGI("first video frame received: %zu bytes", n);
+                recorder.frame(d, n);
+                const bool isH264 = (activeVideoCodec.load(std::memory_order_relaxed) == media::VideoCodec::H264);
+                if (isH264) shareLoftVideo(d, n, rtpTimestamp);
+                if (!spsProfileLogged && isH264) {
+                    // The H.264 profile the server encodes with (from the first SPS).
+                    for (size_t i = 0; i + 6 < n; ++i)
+                        if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 && (d[i + 3] & 0x1F) == 7) {
+                            int profile = d[i + 4], level = d[i + 6];
+                            spsProfileLogged = true;
+                            XC_LOGI("video: H.264 profile %d (%s), level %d.%d", profile,
+                                    profile == 66 ? "Baseline" : profile == 77 ? "Main" : profile == 100 ? "High" : "?",
+                                    level / 10, level % 10);
+                            break;
+                        }
+                }
+                std::lock_guard<std::mutex> lock(mutex);
+                if (frames.size() >= kMaxQueuedFrames || queuedBytes + n > kMaxQueuedVideoBytes) {
+                    // Hopelessly behind: start over from the next key frame.
+                    const uint64_t resets = ++queueResets;
+                    if (resets <= 5 || (resets % 10 == 0)) {
+                        XC_LOGW("video: queue overflow reset #%llu (queued=%zu/%zu, bytes=%zu/%zu)",
+                                static_cast<unsigned long long>(resets), frames.size(), kMaxQueuedFrames,
+                                queuedBytes, kMaxQueuedVideoBytes);
                     }
-            }
-            std::lock_guard<std::mutex> lock(mutex);
-            if (frames.size() >= kMaxQueuedFrames) {
-                // Hopelessly behind: start over from the next key frame.
-                const uint64_t resets = ++queueResets;
-                if (resets <= 5 || (resets % 10 == 0)) {
-                    XC_LOGW("video: queue overflow reset #%llu (queued=%zu >= %zu)",
-                            static_cast<unsigned long long>(resets), frames.size(), kMaxQueuedFrames);
+                    clearQueuedFramesLocked();
+                    keyframeWanted = true;
+                    if (n > kMaxQueuedVideoBytes) {
+                        return;
+                    }
                 }
-                frames.clear();
-                keyframeWanted = true;
-            }
-            uint64_t nowUs = platform::nowUs();
-            uint64_t nowArrivalUs = firstPacketUs > 0 ? firstPacketUs : nowUs;
-            if (haveTransit && rtpTimestamp != lastRtpTimestamp) {
-                int64_t dArrivalUs = static_cast<int64_t>(nowArrivalUs) - static_cast<int64_t>(lastArrivalUs);
-                int64_t dArrival = (dArrivalUs * 90) / 1000;  // 90 kHz RTP clock units
-                int64_t dRtp = static_cast<int32_t>(rtpTimestamp - lastRtpTimestamp);
-                int64_t dt = std::abs(dArrival - dRtp);
-                float jitterMs = static_cast<float>(dt) / 90.0f;
-                if (jitterMs >= 0.0f && jitterMs <= 250.0f) {
-                    std::lock_guard<std::mutex> lk(networkJitterMutex);
-                    networkJitterRing[networkJitterHead % kJitterRing] = jitterMs;
-                    ++networkJitterHead;
-                    if (networkJitterCount < kJitterRing) ++networkJitterCount;
+                uint64_t nowUs = platform::nowUs();
+                uint64_t nowArrivalUs = firstPacketUs > 0 ? firstPacketUs : nowUs;
+                if (haveTransit && rtpTimestamp != lastRtpTimestamp) {
+                    int64_t dArrivalUs = static_cast<int64_t>(nowArrivalUs) - static_cast<int64_t>(lastArrivalUs);
+                    int64_t dArrival = (dArrivalUs * 90) / 1000;  // 90 kHz RTP clock units
+                    int64_t dRtp = static_cast<int32_t>(rtpTimestamp - lastRtpTimestamp);
+                    int64_t dt = std::abs(dArrival - dRtp);
+                    float jitterMs = static_cast<float>(dt) / 90.0f;
+                    if (jitterMs >= 0.0f && jitterMs <= 250.0f) {
+                        std::lock_guard<std::mutex> lk(networkJitterMutex);
+                        networkJitterRing[networkJitterHead % kJitterRing] = jitterMs;
+                        ++networkJitterHead;
+                        if (networkJitterCount < kJitterRing) ++networkJitterCount;
+                    }
                 }
-            }
-            lastArrivalUs = nowArrivalUs;
-            lastRtpTimestamp = rtpTimestamp;
-            haveTransit = true;
+                lastArrivalUs = nowArrivalUs;
+                lastRtpTimestamp = rtpTimestamp;
+                haveTransit = true;
 
-            frames.push_back(
-                {std::vector<uint8_t>(d, d + n), rtpTimestamp, stream::clockMs(), nowUs, firstPacketUs});
-            queuedFrames.store(frames.size(), std::memory_order_relaxed);
-            cv.notify_one();
+                std::vector<uint8_t> buf = acquireVideoBufferLocked(d, n);
+                queuedBytes += buf.size();
+                frames.push_back(
+                    {std::move(buf), rtpTimestamp, stream::clockMs(), nowUs, firstPacketUs});
+                queuedFrames.store(frames.size(), std::memory_order_relaxed);
+                cv.notify_one();
+            } catch (const std::bad_alloc&) {
+                std::lock_guard<std::mutex> lock(mutex);
+                clearQueuedFramesLocked();
+                videoBufferPool_.clear();
+                keyframeWanted = true;
+                ++queueResets;
+                XC_LOGW("video: dropped queued frames after OOM in video callback");
+            }
         };
         cb.audio = [this](const uint8_t* d, size_t n, uint32_t rtpTimestamp) {
             shareLoftAudio(d, n, rtpTimestamp);
@@ -1918,11 +1968,15 @@ StreamPlayer::StreamPlayer(stream::IStreamSignaling& signaling) : impl_(std::mak
         ops.pushFrame = [raw]() {
             std::lock_guard<std::mutex> lock(raw->mutex);
             raw->frames.push_back({{0x00, 0x00, 0x00, 0x01, 0x65}, 1, 0.0, 0, 0});
+            raw->queuedBytes += raw->frames.back().data.size();
             raw->queuedFrames.store(raw->frames.size(), std::memory_order_relaxed);
         };
         ops.popFrame = [raw]() {
             std::lock_guard<std::mutex> lock(raw->mutex);
-            if (!raw->frames.empty()) raw->frames.pop_front();
+            if (!raw->frames.empty()) {
+                raw->queuedBytes -= std::min(raw->queuedBytes, raw->frames.front().data.size());
+                raw->frames.pop_front();
+            }
             raw->queuedFrames.store(raw->frames.size(), std::memory_order_relaxed);
         };
         ops.pushText = [raw](const stream::TextInputRequest& req) { raw->enqueueTextInput(req); };
@@ -2014,7 +2068,20 @@ void StreamPlayer::sendInput(const input::ControllerState& p, int index) {
     impl_->inputCv.notify_one();
 }
 
+void StreamPlayer::setKbmTestHook(std::function<void(const input::KbmInput&)> cb) {
+    std::lock_guard<std::mutex> lock(impl_->inputMutex);
+    impl_->kbmTestHook = std::move(cb);
+}
+
 void StreamPlayer::sendKbm(const input::KbmInput& in) {
+    {
+        std::function<void(const input::KbmInput&)> hook;
+        {
+            std::lock_guard<std::mutex> lock(impl_->inputMutex);
+            hook = impl_->kbmTestHook;
+        }
+        if (hook) hook(in);
+    }
     if (!impl_->running) return;
     {
         std::lock_guard<std::mutex> lock(impl_->inputMutex);

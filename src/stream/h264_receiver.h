@@ -81,6 +81,8 @@ private:
     };
     static constexpr size_t kRingSize = 2048;
     static constexpr size_t kRingMask = kRingSize - 1;
+    static constexpr size_t kMaxAccessUnitBytes = 4u << 20;
+    static constexpr size_t kMaxMissingEntries = 2048;
 
     struct Missing {
         uint64_t sinceMs = 0, lastNackMs = 0;
@@ -101,7 +103,7 @@ private:
     void accept(const uint8_t* d, size_t n, uint64_t now, const rtc::message_callback& send, bool& keyframeCb,
                 bool fromRepair = false);
     int64_t unwrap(uint16_t seq);
-    void noteGap(int64_t from, int64_t to, uint64_t now, const rtc::message_callback& send);
+    void noteGap(int64_t from, int64_t to, uint64_t now, const rtc::message_callback& send, bool& keyframeCb);
     void resendNacks(uint64_t now, const rtc::message_callback& send);
     void sendNack(const std::vector<int64_t>& seqs, const rtc::message_callback& send);
     void sendPli(const rtc::message_callback& send);
@@ -113,7 +115,9 @@ private:
     // than the retransmission wait.
     void drain(uint64_t now, rtc::message_vector& out, const rtc::message_callback& send, bool& keyframeCb);
     bool resync(rtc::message_vector& out);
-    bool assemble(int64_t first, int64_t last, std::vector<uint8_t>& annexB, bool& keyframe) const;
+    bool assemble(int64_t first, int64_t last, std::vector<uint8_t>& annexB, bool& keyframe,
+                  bool* tooLarge = nullptr) const;
+    void resetRingStateLocked(uint64_t now, const rtc::message_callback& send, bool& keyframeCb);
 
     mutable std::mutex stateMutex_;
     rtc::message_callback cachedSend_;
@@ -130,6 +134,7 @@ private:
     std::unique_ptr<PacketSlot[]> ring_;
     size_t packetCount_ = 0;
     std::map<int64_t, Missing> missing_;
+    std::vector<uint8_t> assembleScratch_;
     int64_t highest_ = -1;    // highest extended sequence number seen
     uint64_t lastPacketMs_ = 0;           // VideoReceiveStats::maxGapMs
     // VideoReceiveStats::holds: a pause this long, then this many packets within this time.

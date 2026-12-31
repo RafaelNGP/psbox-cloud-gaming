@@ -232,6 +232,8 @@ public:
     void getRecentFrametimes(std::vector<float>& out) const;
     // Recent network packet arrival jitter (ms, up to 60 samples)
     void getRecentNetworkJitter(std::vector<float>& out) const;
+    // Test hook: observes KbmInput passed to sendKbm() even without a live WebRTC session.
+    void setKbmTestHook(std::function<void(const input::KbmInput&)> cb);
 
 private:
     struct Impl;

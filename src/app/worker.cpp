@@ -655,11 +655,19 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
         if (!existing->loaded()) return;
         std::shared_ptr<gfn::GfnCatalog> toPublish = existing;
         if (!existingWasShared) {
-            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+            std::string storeFilter;
+            std::vector<std::string> favorites;
+            std::map<std::string, uint64_t> playtime;
+            {
+                std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                storeFilter = g_settings.gfnPreferredStore;
+                favorites = g_settings.favorites;
+                playtime = g_settings.titlePlaytime;
+            }
             toPublish->setTier(gfnAm.profile().tier);
-            toPublish->setStoreFilter(g_settings.gfnPreferredStore);
-            toPublish->setFavorites(g_settings.favorites);
-            toPublish->setPlaytime(g_settings.titlePlaytime);
+            toPublish->setStoreFilter(storeFilter);
+            toPublish->setFavorites(favorites);
+            toPublish->setPlaytime(playtime);
             applyExternalOwnedAndGiveaways(toPublish.get());
             std::lock_guard<std::mutex> libraryLock(s_libraryMutex);
             s_gfnCatalog = toPublish;
@@ -868,11 +876,19 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
         else if (!silentOffline || forceRefresh) platform::notify(ui::tr(ui::Str::GfnOfflineCached));
     }
     if (fetched || !existingWasShared) {
-        std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+        std::string storeFilter;
+        std::vector<std::string> favorites;
+        std::map<std::string, uint64_t> playtime;
+        {
+            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+            storeFilter = g_settings.gfnPreferredStore;
+            favorites = g_settings.favorites;
+            playtime = g_settings.titlePlaytime;
+        }
         published->setTier(gfnAm.profile().tier);
-        published->setStoreFilter(g_settings.gfnPreferredStore);
-        published->setFavorites(g_settings.favorites);
-        published->setPlaytime(g_settings.titlePlaytime);
+        published->setStoreFilter(storeFilter);
+        published->setFavorites(favorites);
+        published->setPlaytime(playtime);
         applyExternalOwnedAndGiveaways(published.get());
         std::lock_guard<std::mutex> libraryLock(s_libraryMutex);
         s_gfnCatalog = published;
@@ -964,17 +980,21 @@ bool signInGfnInteractive(auth::GfnAuthManager& gfnAm, bool forceInteractive = f
     }
 
     {
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        g_settings.onboardingCompleted = true;
-        g_settings.ensurePsboxUserId();
-        if (g_settings.listsAccount.empty()) {
-            g_settings.useListsOf(g_settings.psboxUserId);
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            g_settings.onboardingCompleted = true;
+            g_settings.ensurePsboxUserId();
+            if (g_settings.listsAccount.empty()) {
+                g_settings.useListsOf(g_settings.psboxUserId);
+            }
+            if (!previousBaseUrl.empty() && previousBaseUrl != gfnAm.profile().streamingBaseUrl) {
+                g_settings.gfnRegion.clear();
+                g_ui->setGfnSettings(g_settings.gfnRegion, g_settings.gfnPreferredStore, g_settings.gfnProvider);
+            }
+            snapshot = g_settings;
         }
-        if (!previousBaseUrl.empty() && previousBaseUrl != gfnAm.profile().streamingBaseUrl) {
-            g_settings.gfnRegion.clear();
-            g_ui->setGfnSettings(g_settings.gfnRegion, g_settings.gfnPreferredStore, g_settings.gfnProvider);
-        }
-        g_settings.save(settingsPath());
+        snapshot.save(settingsPath());
     }
     // Never reuse ownership or recents from a different NVIDIA account or partner.
     if (previousUserId.empty() || previousUserId != gfnAm.profile().userId ||
@@ -1018,6 +1038,7 @@ void signOutXbox(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud::GssvCl
     gssv = xcloud::GssvClient{};
     home = xcloud::GssvClient{"xhome"};
     std::string psboxId;
+    Settings snapshot;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         g_settings.sessionClock = {};
@@ -1027,13 +1048,14 @@ void signOutXbox(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud::GssvCl
         if (!psboxId.empty() && g_settings.listsAccount != psboxId) {
             g_settings.useListsOf(psboxId);
         }
-        g_settings.save(settingsPath());
+        snapshot = g_settings;
         g_ui->setSettings(ui::choiceFromSettings(g_settings));
         g_ui->setPrefs(g_settings.hidden, g_settings.librarySort == "az"        ? ui::LibrarySort::AZ
                                           : g_settings.librarySort == "console" ? ui::LibrarySort::Console
                                                                                 : ui::LibrarySort::Recent,
                        g_settings.favorites, g_settings.wishlist, g_settings.gfnOwned);
     }
+    snapshot.save(settingsPath());
     fs::removeFile(platform::dataDir() + "/library.json");
     fs::removeFile(libraryCachePath());
     {
@@ -1466,11 +1488,13 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     {
         std::vector<std::string> favorites;
         bool changed = false;
+        bool listSwitched = false;
+        Settings snapshot;
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             const Settings::ListsSwitch sw = g_settings.useListsOf(am.profile().xuid);
             if (sw != Settings::ListsSwitch::Same) {
-                g_settings.save(settingsPath());  // warns itself
+                listSwitched = true;
                 XC_LOGI("lists: %s for this Xbox account (%zu hidden, %zu favorites, %zu games with play time)",
                         sw == Settings::ListsSwitch::Changed ? "switched" : "kept", g_settings.hidden.size(),
                         g_settings.favorites.size(), g_settings.titlePlaytime.size());
@@ -1484,14 +1508,20 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
                                                                                         : ui::LibrarySort::Recent,
                                g_settings.favorites, g_settings.wishlist, g_settings.gfnOwned);
             }
+            snapshot = g_settings;
         }
+        if (listSwitched) snapshot.save(settingsPath());  // warns itself
         if (changed) updateLibraryFavorites(favorites);
     }
     {
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        g_settings.onboardingCompleted = true;
-        g_settings.ensurePsboxUserId();
-        g_settings.save(settingsPath());
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            g_settings.onboardingCompleted = true;
+            g_settings.ensurePsboxUserId();
+            snapshot = g_settings;
+        }
+        snapshot.save(settingsPath());
     }
     updateAccountStatus([&](AccountStatusSnapshot& s) {
         s.xboxConnected = true;
@@ -1971,11 +2001,19 @@ void worker() {
                             cached->loadCache();
                         }
                         if (!wasShared && cached->loaded()) {
-                            std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                            std::string storeFilter;
+                            std::vector<std::string> favorites;
+                            std::map<std::string, uint64_t> playtime;
+                            {
+                                std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+                                storeFilter = g_settings.gfnPreferredStore;
+                                favorites = g_settings.favorites;
+                                playtime = g_settings.titlePlaytime;
+                            }
                             cached->setTier(gfnAm.profile().tier);
-                            cached->setStoreFilter(g_settings.gfnPreferredStore);
-                            cached->setFavorites(g_settings.favorites);
-                            cached->setPlaytime(g_settings.titlePlaytime);
+                            cached->setStoreFilter(storeFilter);
+                            cached->setFavorites(favorites);
+                            cached->setPlaytime(playtime);
                             applyExternalOwnedAndGiveaways(cached.get());
                             std::lock_guard<std::mutex> libraryLock(s_libraryMutex);
                             s_gfnCatalog = cached;
@@ -2057,14 +2095,16 @@ void worker() {
                         // restore previous provider/region/zones so Account Center & Server Region stay consistent.
                         if (rollback.valid && (gfnAm.signedIn() || gfnAm.hasStoredAccount())) {
                             std::string store;
+                            Settings snapshot;
                             {
                                 std::lock_guard<std::mutex> lock(g_settingsMutex);
                                 g_settings.gfnProvider = rollback.provider;
                                 g_settings.gfnRegion = rollback.region;
-                                g_settings.save(settingsPath());
                                 g_settingsVersion.fetch_add(1);
                                 store = g_settings.gfnPreferredStore;
+                                snapshot = g_settings;
                             }
+                            snapshot.save(settingsPath());
                             if (g_ui) {
                                 g_ui->setGfnRegions(rollback.regions);
                                 g_ui->setGfnSettings(rollback.region, store, rollback.provider);
@@ -2593,7 +2633,12 @@ void worker() {
                     else if (gfnAm.signedIn()) updateGfnStatusFromAuth(gfnAm, true, false);
                     publishCurrentCatalog();
                     if (failed) {
-                        g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
+                        std::string gfnMsg = ui::formatGfnServicePlayError(result);
+                        if (!gfnMsg.empty()) {
+                            g_ui->showPlayError(gfnMsg, tile);
+                        } else {
+                            g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
+                        }
                     } else {
                         g_ui->showHome(endedToast(result));
                     }
@@ -2762,8 +2807,6 @@ void worker() {
                         g_ui->showError(dnsLookupMessage());
                     } else if (std::string serviceMsg = ui::formatXboxServicePlayError(result); !serviceMsg.empty()) {
                         g_ui->showPlayError(serviceMsg, tile);
-                    } else if (std::string gfnMsg = ui::formatGfnServicePlayError(result); !gfnMsg.empty()) {
-                        g_ui->showPlayError(gfnMsg, tile);
                     } else {
                         g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
                     }

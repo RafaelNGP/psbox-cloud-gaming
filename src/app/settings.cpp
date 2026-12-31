@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstdlib>
+#include <mutex>
 
 namespace xc::app {
 
@@ -855,7 +856,10 @@ std::string Settings::toJsonString() const {
 }
 
 bool Settings::save(const std::string& path) const {
-    if (platform::writeFileAtomic(path, toJsonString())) {
+    static std::mutex s_saveIoMutex;
+    const std::string payload = toJsonString();
+    std::lock_guard<std::mutex> ioLock(s_saveIoMutex);
+    if (platform::writeFileAtomic(path, payload)) {
         SettingsManager::noteSaved(*this, path);  // the manager holds the same settings from here on
         return true;
     }

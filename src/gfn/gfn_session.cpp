@@ -1441,6 +1441,7 @@ bool GfnSessionClient::ensureWsConnected(std::string& err) {
         XC_LOGW("GFN signaling peer_info send failed (port=%d path=%s): %s", wsPort, sanitizedPath.c_str(), err.c_str());
         ws_->close();
         ws_.reset();
+        ackId_ = 0;
         return false;
     }
     lastHbSentMs_ = 0;
@@ -1888,37 +1889,116 @@ bool GfnSessionClient::pollSessionAlive(bool& shouldWait, std::string& err) {
     return true;
 }
 
+namespace {
+bool isBareTransportCloseError(const std::string& err) {
+    return err == "peer closed TLS connection" ||
+           err == "WebSocket closed" ||
+           err == "WebSocket read failed" ||
+           err == "peer closed connection" ||
+           err == "WebSocket transport closed" ||
+           err == "WebSocket is not open" ||
+           err == "GFN signaling WebSocket closed" ||
+           err == "GFN signaling WebSocket disconnected" ||
+           err == "disconnected" ||
+           err == "socket send returned 0" ||
+           err.rfind("TLS read failed", 0) == 0 ||
+           err.rfind("TLS write failed", 0) == 0 ||
+           err.rfind("socket send failed", 0) == 0 ||
+           err.rfind("socket poll failed", 0) == 0;
+}
+}  // namespace
+
 bool GfnSessionClient::keepalive(std::string& err) {
+    bool verifyViaStatus = false;
+    bool firstFallbackNotice = false;
+    std::string transportCloseErr;
     {
         std::lock_guard<std::mutex> wsLock(wsMutex_);
         if (ws_) {
             lastHbSentMs_ = platform::nowMs();
-            if (!ws_->sendText(R"({"hb":1})", err)) {
-                if (err.empty()) err = "GFN signaling WebSocket disconnected";
-                ws_->close();
-                ws_.reset();
-                wsTerminated_ = true;
-                return false;
-            }
-            for (int i = 0; i < 8; ++i) {
-                std::string perr;
-                if (!pumpWsMessage(5, perr)) {
-                    if (!perr.empty()) {
-                        err = perr;
-                        ws_->close();
-                        ws_.reset();
-                        wsTerminated_ = true;
-                        return false;
+            bool wsClosed = false;
+            std::string wsErr;
+            if (!ws_->sendText(R"({"hb":1})", wsErr)) {
+                if (wsErr.empty()) wsErr = "GFN signaling WebSocket disconnected";
+                wsClosed = true;
+            } else {
+                for (int i = 0; i < 8; ++i) {
+                    std::string perr;
+                    if (!pumpWsMessage(5, perr)) {
+                        if (!perr.empty()) {
+                            wsErr = std::move(perr);
+                            wsClosed = true;
+                        }
+                        break;
                     }
-                    break;
                 }
             }
-            return true;
-        }
-        if (wsTerminated_) {
+            if (!wsClosed) {
+                return true;
+            }
+            ws_->close();
+            ws_.reset();
+            const bool bareTransportClose =
+                (wsErr != "GeForce NOW signaling session ended") && isBareTransportCloseError(wsErr);
+            bool sessionReady = false;
+            bool sessionFailed = false;
+            bool hasSessionId = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                sessionReady = ready_;
+                sessionFailed = failed_;
+                hasSessionId = !sessionId_.empty();
+            }
+            if (bareTransportClose && sessionReady && !sessionFailed && hasSessionId && ackId_ > 0) {
+                wsTerminated_ = false;
+                verifyViaStatus = true;
+                firstFallbackNotice = true;
+                transportCloseErr = std::move(wsErr);
+            } else {
+                wsTerminated_ = true;
+                err = std::move(wsErr);
+                return false;
+            }
+        } else if (wsTerminated_) {
             err = "GeForce NOW signaling session ended";
             return false;
+        } else if (ackId_ > 0) {
+            verifyViaStatus = true;
         }
+    }
+
+    if (verifyViaStatus) {
+        std::string statusErr;
+        const bool polled = pollSessionStatus(statusErr);
+        bool stillReady = false;
+        bool isFailedNow = false;
+        bool hasSid = false;
+        int httpStatus = 0;
+        std::string errMsg;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stillReady = ready_;
+            isFailedNow = failed_;
+            hasSid = !sessionId_.empty();
+            httpStatus = lastStatus_;
+            errMsg = errorMessage_;
+        }
+        if (!hasSid || (polled && (!stillReady || isFailedNow)) ||
+            (!polled && httpStatus >= 400 && httpStatus < 500)) {
+            {
+                std::lock_guard<std::mutex> wsLock(wsMutex_);
+                wsTerminated_ = true;
+            }
+            if (!statusErr.empty()) err = statusErr;
+            else if (!errMsg.empty()) err = errMsg;
+            else err = "GeForce NOW signaling session ended";
+            return false;
+        }
+        if (firstFallbackNotice) {
+            XC_LOGW("GFN signaling WS transport closed (%s); session still active via GET /v2/session",
+                    transportCloseErr.c_str());
+        }
+        return true;
     }
     std::string url = sessionUrl();
     {

@@ -225,11 +225,15 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
             const std::string material = clockAccount + '\0' + g_stageTitle + '\0' + path;
             sessionKey = sha256Hex(material);
         }
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(),
-                                                       isGfn || (knownNewSession && limit <= 0));
-        limit = g_settings.sessionClock.limit;
-        g_settings.save(settingsPath());
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(),
+                                                           isGfn || (knownNewSession && limit <= 0));
+            limit = g_settings.sessionClock.limit;
+            snapshot = g_settings;
+        }
+        snapshot.save(settingsPath());
     }
     bool waitingForTitle = !isGfn && knownNewSession && limit > 0 && initialElapsed < 0 && !sessionKey.empty();
     std::string err;
@@ -283,10 +287,18 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
     player.setOutputEnabled(true);
     {
         // The touchpad's gestures, in the first three streams only.
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        if (g_settings.gestureHints < 3) {
-            ++g_settings.gestureHints;
-            g_settings.save(settingsPath());
+        bool bumpedHint = false;
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            if (g_settings.gestureHints < 3) {
+                ++g_settings.gestureHints;
+                snapshot = g_settings;
+                bumpedHint = true;
+            }
+        }
+        if (bumpedHint) {
+            snapshot.save(settingsPath());
             // (Without a touchpad: the buttons and keys that do the same.)
             platform::notify(ui::tr(g_ui->caps().touchpad ? ui::Str::GestureHint : ui::Str::GestureHintButtons));
         }
@@ -368,11 +380,15 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
     auto recordProbe = [&] {
         probeDone = true;
         if (tallest <= 0 || isGfn) return;
-        std::lock_guard<std::mutex> lock(g_settingsMutex);
-        (signaling.isHome() ? g_settings.maxHeightHome : g_settings.maxHeightCloud) = tallest;
-        (signaling.isHome() ? g_settings.probedHome : g_settings.probedCloud) = auth::unixNow();
-        g_settings.save(settingsPath());
-        g_ui->setAllow1440(allow1440Locked());
+        Settings snapshot;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            (signaling.isHome() ? g_settings.maxHeightHome : g_settings.maxHeightCloud) = tallest;
+            (signaling.isHome() ? g_settings.probedHome : g_settings.probedCloud) = auth::unixNow();
+            g_ui->setAllow1440(allow1440Locked());
+            snapshot = g_settings;
+        }
+        snapshot.save(settingsPath());
         XC_LOGI("resolution probe (%s): %dp at most", signaling.isHome() ? "own Xbox" : "cloud", tallest);
     };
     bool gfnWarned5Min = false, gfnWarned1Min = false;
@@ -436,9 +452,13 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
         beat("loop");
         if (waitingForTitle && player.titleFocusConfirmed()) {
             clockStarted = platform::nowMs();
-            std::lock_guard<std::mutex> lock(g_settingsMutex);
-            initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), true);
-            g_settings.save(settingsPath());
+            Settings snapshot;
+            {
+                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                initialElapsed = g_settings.sessionClock.open(sessionKey, limit, auth::unixNow(), true);
+                snapshot = g_settings;
+            }
+            snapshot.save(settingsPath());
             waitingForTitle = false;
             XC_LOGI("session timer: game gained focus; countdown started");
         }
@@ -897,18 +917,21 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
     }
     if (session.seconds >= 5 && (!g_stageTitle.empty() || !g_stageProduct.empty())) {
         std::map<std::string, uint64_t> playtimeSnapshot;
+        Settings snapshot;
+        uint64_t newTotal = 0;
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
-            uint64_t newTotal = prevPlaytime + session.seconds;
+            newTotal = prevPlaytime + session.seconds;
             if (!isGfn && !g_stageTitle.empty()) g_settings.titlePlaytime[g_stageTitle] = newTotal;
             if (!g_stageProduct.empty()) g_settings.titlePlaytime[g_stageProduct] = newTotal;
-            g_settings.save(settingsPath());
             if (g_ui) g_ui->setSettings(ui::choiceFromSettings(g_settings));
             playtimeSnapshot = g_settings.titlePlaytime;
-            XC_LOGI("playtime: updated for %s (%s) to %llu seconds (%s)", g_stageTitle.c_str(),
-                    g_stageProduct.c_str(), static_cast<unsigned long long>(newTotal),
-                    ui::formatPlaytime(newTotal).c_str());
+            snapshot = g_settings;
         }
+        snapshot.save(settingsPath());
+        XC_LOGI("playtime: updated for %s (%s) to %llu seconds (%s)", g_stageTitle.c_str(),
+                g_stageProduct.c_str(), static_cast<unsigned long long>(newTotal),
+                ui::formatPlaytime(newTotal).c_str());
 
         if (isGfn) {
             recordGfnSessionPlayed(!g_stageProduct.empty() ? g_stageProduct : g_stageTitle, playtimeSnapshot);
@@ -932,12 +955,14 @@ std::string playStreamCore(stream::IStreamSignaling& signaling, xcloud::GssvClie
     if (bestRtt > 0 && gssv) {
         // Remembered per region: Settings shows it, the region fallback uses it.
         std::map<std::string, int> rtt;
+        Settings snapshot;
         {
             std::lock_guard<std::mutex> lock(g_settingsMutex);
             g_settings.regionRtt[gssv->region().name] = bestRtt;
-            g_settings.save(settingsPath());
             rtt = g_settings.regionRtt;
+            snapshot = g_settings;
         }
+        snapshot.save(settingsPath());
         XC_LOGI("region %s: %d ms round trip", gssv->region().name.c_str(), bestRtt);
         g_ui->setRegionLatency(rtt);
     }
