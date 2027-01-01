@@ -723,6 +723,7 @@ struct StreamPlayer::Impl {
         std::pair<uint64_t, uint64_t> inScreenQueue[kShownRing] = {};  // present id, arrival us
         uint64_t lastShownId = 0;
         uint64_t lastFramePresentUs = 0;
+        FpsPacer fpsPacer;
         bool loggedFirstPresent = false;
         LatestPicture cur;
 
@@ -777,17 +778,14 @@ struct StreamPlayer::Impl {
             }
             uint64_t t2 = platform::nowUs();
             int limit = fpsLimit.load(std::memory_order_relaxed);
-            if (limit > 0 && lastFramePresentUs > 0) {
-                uint64_t minIntervalUs = (1000000u / static_cast<uint32_t>(limit)) * 8 / 10;
-                if (t2 - lastFramePresentUs < minIntervalUs) {
-                    ++droppedFrames;
-                    lock.unlock();
-                    if (auto s = current(); s && cur.known) {
-                        cur.meta.renderedMs = stream::clockMs();
-                        s->reportFrame(cur.meta);
-                    }
-                    continue;
+            if (!fpsPacer.allow(t2, limit)) {
+                ++droppedFrames;
+                lock.unlock();
+                if (auto s = current(); s && cur.known) {
+                    cur.meta.renderedMs = stream::clockMs();
+                    s->reportFrame(cur.meta);
                 }
+                continue;
             }
             auto drawPic = [](const media::Picture& p, bool wait) {
                 if (p.format == media::Picture::Format::Direct) {
@@ -935,6 +933,7 @@ struct StreamPlayer::Impl {
         OnItsWay inScreenQueue[kShownRing] = {};  // presented, not yet known on the screen
         uint64_t lastShownId = 0, lastPresentedId = 0;
         uint64_t lastFramePresentUs = 0;
+        FpsPacer fpsPacer;
         const uint64_t maxLagUs = uint64_t{display::caps().maxVideoLagMs} * 1000;
         bool lagAwaitingIdr = false;
         uint64_t lastResumeCount = crash::resumeCount();
@@ -1261,17 +1260,14 @@ struct StreamPlayer::Impl {
             }
             uint64_t t2 = platform::nowUs();
             int limit = fpsLimit.load(std::memory_order_relaxed);
-            if (limit > 0 && lastFramePresentUs > 0) {
-                uint64_t minIntervalUs = (1000000u / static_cast<uint32_t>(limit)) * 8 / 10;
-                if (t2 - lastFramePresentUs < minIntervalUs) {
-                    ++droppedFrames;
-                    lock.unlock();
-                    if (auto s = current(); s && known) {
-                        meta.renderedMs = stream::clockMs();
-                        s->reportFrame(meta);
-                    }
-                    continue;
+            if (!fpsPacer.allow(t2, limit)) {
+                ++droppedFrames;
+                lock.unlock();
+                if (auto s = current(); s && known) {
+                    meta.renderedMs = stream::clockMs();
+                    s->reportFrame(meta);
                 }
+                continue;
             }
             // Try acquire with zero wait first; if not ready, wait for swapchain image.
             auto drawPic = [](const media::Picture& p, bool wait) {

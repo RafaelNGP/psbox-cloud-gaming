@@ -5436,6 +5436,408 @@ static void testIssue950GfnKeepaliveTlsCloseVsBye() {
     net::setTestTransport({});
 }
 
+static void testGfnSessionPersistenceAndResume() {
+    using namespace xc::gfn;
+
+    const std::string path = "/tmp/psbox_test_gfn_active_session.json";
+    clearPersistedGfnSession(path);
+
+    PersistedGfnSession s;
+    s.sessionId = "sess-persist-49";
+    s.appId = "100234";
+    s.productId = "gfn:100234";
+    s.gameName = "Fortnite";
+    s.tileUrl = "https://img.test/fn.jpg";
+    s.userId = "user-abya-1";
+    s.providerName = "ABYA";
+    s.controlBase = "https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net";
+    s.regionalBase = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+    s.savedAtEpochMs = 1000000ULL;
+
+    CHECK(savePersistedGfnSession(path, s));
+    PersistedGfnSession loaded;
+    CHECK(loadPersistedGfnSession(path, loaded));
+    CHECK(loaded.sessionId == s.sessionId);
+    CHECK(loaded.appId == s.appId);
+    CHECK(loaded.productId == s.productId);
+    CHECK(loaded.gameName == s.gameName);
+    CHECK(loaded.tileUrl == s.tileUrl);
+    CHECK(loaded.userId == s.userId);
+    CHECK(loaded.providerName == s.providerName);
+    CHECK(loaded.controlBase == s.controlBase);
+    CHECK(loaded.regionalBase == s.regionalBase);
+    CHECK(loaded.savedAtEpochMs == s.savedAtEpochMs);
+
+    CHECK(!isPersistedGfnSessionExpired(loaded, loaded.savedAtEpochMs + 1000ULL));
+    CHECK(!isPersistedGfnSessionExpired(loaded, loaded.savedAtEpochMs - 500000ULL)); // tolerant of backward clock jump
+    CHECK(isPersistedGfnSessionExpired(loaded, loaded.savedAtEpochMs + kPersistedGfnSessionMaxAgeMs + 1ULL));
+
+    clearPersistedGfnSession(path);
+    PersistedGfnSession missing;
+    CHECK(!loadPersistedGfnSession(path, missing));
+
+    CHECK(isGfnSessionLimitExceededError("GFN session start failed: HTTP 403: SESSION_LIMIT_EXCEEDED_STATUS 4AF1201A"));
+    CHECK(isGfnSessionLimitExceededError("error 4AF1201A"));
+    CHECK(!isGfnSessionLimitExceededError("GFN session start failed: HTTP 403: ENTITLEMENT_FAILURE_STATUS 8A910006"));
+
+    // 1) Resume queued session -> follows control host -> READY -> detachSession sends ZERO DELETEs
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-resume";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+
+        int deleteCalls = 0;
+        int pollStep = 0;
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.method + " " + req.url);
+            net::Response r;
+            r.status = 200;
+            if (req.method == "DELETE") {
+                ++deleteCalls;
+                r.body = "{}";
+                return r;
+            }
+            if (req.method == "GET") {
+                if (pollStep++ == 0) {
+                    r.body = R"({"session":{"sessionId":"sess-persist-49","status":1,
+                        "sessionControlInfo":{"ip":"npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net","port":443},
+                        "seatSetupInfo":{"queuePosition":49}}})";
+                } else {
+                    r.body = R"({"session":{"sessionId":"sess-persist-49","status":2,
+                        "sessionControlInfo":{"ip":"npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net","port":443},
+                        "connectionInfo":[{"ip":"198.51.100.10","port":443,"usage":14,"appLevelProtocol":5,"resourcePath":"/nvst/"}]}})";
+                }
+                return r;
+            }
+            r.body = "{}";
+            return r;
+        });
+
+        {
+            GfnSessionClient sess(cfg);
+            sess.attachSession("sess-persist-49",
+                               "https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net",
+                               "https://latam-south.aby.geforcenow.nvidiagrid.net");
+            std::string err;
+            CHECK(sess.pollSessionStatus(err));
+            CHECK(sess.queuePosition() == 49);
+            CHECK(sess.activeControlBase() == "https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net");
+            CHECK(sess.pollSessionStatus(err));
+            CHECK(sess.isReady());
+            sess.detachSession();
+            CHECK(sess.activeSessionId().empty());
+        } // destructor must NOT send DELETE after detachSession()
+
+        CHECK(deleteCalls == 0);
+        CHECK(hitUrls.size() == 2);
+        CHECK(hitUrls[0] == "GET https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net/v2/session/sess-persist-49");
+        CHECK(hitUrls[1] == "GET https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net/v2/session/sess-persist-49");
+        net::setTestTransport({});
+    }
+
+    // 2) Fallback from 503/502/504/0 controlBase to regionalBase + untrusted controlBase rejection
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-fallback";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.method + " " + req.url);
+            net::Response r;
+            if (req.url.find("npa-aby-mvd-01") != std::string::npos) {
+                r.status = 502;
+                r.body = R"({"errorMessage":"bad gateway"})";
+                return r;
+            }
+            r.status = 200;
+            r.body = R"({"session":{"sessionId":"sess-fb","status":1,"seatSetupInfo":{"queuePosition":12}}})";
+            return r;
+        });
+
+        GfnSessionClient sess(cfg);
+        sess.attachSession("sess-fb",
+                           "https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net",
+                           "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(sess.queuePosition() == 12);
+        CHECK(hitUrls.size() == 2);
+        CHECK(hitUrls[0] == "GET https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net/v2/session/sess-fb");
+        CHECK(hitUrls[1] == "GET https://latam-south.aby.geforcenow.nvidiagrid.net/v2/session/sess-fb");
+
+        hitUrls.clear();
+        sess.attachSession("sess-evil",
+                           "https://evil.example.com",
+                           "https://evil-region.example.com");
+        CHECK(sess.activeControlBase().empty());
+        CHECK(sess.activeRegionalBase() == "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(hitUrls.size() == 1);
+        CHECK(hitUrls[0] == "GET https://latam-south.aby.geforcenow.nvidiagrid.net/v2/session/sess-evil");
+        sess.detachSession();
+        net::setTestTransport({});
+    }
+
+    // 3) terminateRemoteSession deletes on controlBase and falls back to regionalBase on 503
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-term";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.method + " " + req.url);
+            net::Response r;
+            if (req.url.find("npa-aby-mvd-01") != std::string::npos) {
+                r.status = 503;
+                r.body = R"({"errorMessage":"unavailable"})";
+                return r;
+            }
+            r.status = 200;
+            r.body = "{}";
+            return r;
+        });
+
+        GfnSessionClient sess(cfg);
+        std::string err;
+        CHECK(sess.terminateRemoteSession("sess-orphan",
+                                          "https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net",
+                                          "https://latam-south.aby.geforcenow.nvidiagrid.net",
+                                          err));
+        CHECK(hitUrls.size() == 2);
+        CHECK(hitUrls[0] == "DELETE https://npa-aby-mvd-01.aby.geforcenow.nvidiagrid.net/v2/session/sess-orphan");
+        CHECK(hitUrls[1] == "DELETE https://latam-south.aby.geforcenow.nvidiagrid.net/v2/session/sess-orphan");
+        net::setTestTransport({});
+    }
+
+    // 4) CloudMatch status 4/5 (PAUSED), 6 (RESUMING), 7 (FINISHED) + PUT action=2 RESUME claim
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-claim";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+        cfg.languageCode = "pt_BR";
+        cfg.keyboardLayout = "pt-BR";
+
+        std::string capturedPutUrl;
+        std::string capturedPutBody;
+        int phase = 0;
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.method == "PUT") {
+                capturedPutUrl = req.url;
+                capturedPutBody = req.body;
+                r.body = R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess-resume","status":2}})";
+                return r;
+            }
+            if (phase == 0) {
+                r.body = R"({"session":{"sessionId":"sess-resume","status":4}})";
+            } else if (phase == 1) {
+                r.body = R"({"session":{"sessionId":"sess-resume","status":5}})";
+            } else if (phase == 2) {
+                r.body = R"({"session":{"sessionId":"sess-resume","status":6}})";
+            } else if (phase == 3) {
+                r.body = R"({"session":{"sessionId":"sess-resume","status":7}})";
+            } else {
+                r.body = R"({"session":{"sessionId":"sess-resume","status":2,
+                    "connectionInfo":[{"ip":"198.51.100.11","port":443,"usage":14,"appLevelProtocol":5,"resourcePath":"/nvst/"}]}})";
+            }
+            return r;
+        });
+
+        GfnSessionClient sess(cfg);
+        sess.attachSession("sess-resume",
+                           "https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net",
+                           "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        phase = 0;
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(!sess.isReady() && !sess.isFailed() && sess.requiresResumeClaim());
+        phase = 1;
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(!sess.isReady() && !sess.isFailed() && sess.requiresResumeClaim());
+        phase = 2;
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(!sess.isReady() && !sess.isFailed() && !sess.requiresResumeClaim());
+        phase = 3;
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(!sess.isReady() && sess.isFailed());
+
+        // Claim resume on paused/live seat sends PUT action=2 RESUME without monitor renegotiation
+        CHECK(sess.claimResumeSession("103892770", err, "Balatro"));
+        CHECK(capturedPutUrl ==
+              "https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net/v2/session/sess-resume?keyboardLayout=pt-BR&languageCode=pt_BR");
+        auto pj = json::parse(capturedPutBody);
+        CHECK(pj && pj->isObject());
+        CHECK((*pj)["action"].asInt() == 2);
+        CHECK((*pj)["data"].str() == "RESUME");
+        CHECK((*pj)["sessionRequestData"]["appId"].asInt() == 103892770);
+        CHECK(!(*pj)["sessionRequestData"].has("clientRequestMonitorSettings"));
+        CHECK(!sess.isReady());  // Must await fresh GET /v2/session/{sid}
+
+        phase = 4;
+        CHECK(sess.pollSessionStatus(err));
+        CHECK(sess.isReady());
+        sess.detachSession();
+        net::setTestTransport({});
+    }
+
+    // 5) claimResumeSession treats SESSION_NOT_PAUSED (code 34) as success and falls back on 503
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-np";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.method + " " + req.url);
+            net::Response r;
+            if (req.url.find("npa-aby-mvd-02") != std::string::npos) {
+                r.status = 503;
+                r.body = R"({"errorMessage":"unavailable"})";
+                return r;
+            }
+            r.status = 400;
+            r.body = R"({"requestStatus":{"statusCode":34,"statusDescription":"SESSION_NOT_PAUSED"}})";
+            return r;
+        });
+
+        GfnSessionClient sess(cfg);
+        sess.attachSession("sess-live",
+                           "https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net",
+                           "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        CHECK(sess.claimResumeSession("103892770", err, "Balatro"));
+        CHECK(!sess.isReady());
+        CHECK(hitUrls.size() == 2);
+        CHECK(hitUrls[0].rfind("PUT https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net/v2/session/sess-live?", 0) == 0);
+        CHECK(hitUrls[1].rfind("PUT https://latam-south.aby.geforcenow.nvidiagrid.net/v2/session/sess-live?", 0) == 0);
+        sess.detachSession();
+        net::setTestTransport({});
+    }
+}
+
+static void testGfnGamepadBurstLimiterAndSeqWrap() {
+    using namespace xc::stream;
+    using D = GfnGamepadBurstLimiter::Decision;
+
+    GfnGamepadBurstLimiter limiter;
+    GamepadFrame f;
+    f.index = 0;
+
+    // First report is always an edge send.
+    CHECK(limiter.evaluate(0, f, 1000) == D::SendEdge);
+
+    // Steady neutral skips until idle keepalive (200 ms).
+    CHECK(limiter.evaluate(0, f, 1004) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1199) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1200) == D::SendKeepalive);
+    CHECK(limiter.evaluate(0, f, 1205) == D::Skip);
+
+    // Moving right stick off-center is an edge (bypasses throttle), then continuous analog
+    // deltas within < 16 ms are throttled and allowed at >= 16 ms.
+    f.rightX = 0.25f;
+    CHECK(limiter.evaluate(0, f, 1206) == D::SendEdge);
+    f.rightX = 0.30f;
+    CHECK(limiter.evaluate(0, f, 1210) == D::Throttle);
+    CHECK(limiter.evaluate(0, f, 1221) == D::Throttle);
+    CHECK(limiter.evaluate(0, f, 1222) == D::Send);
+    f.rightX = 0.35f;
+    CHECK(limiter.evaluate(0, f, 1230) == D::Throttle);
+
+    // Sign flip bypasses throttle immediately and schedules a single reinforce 20 ms later.
+    f.rightX = -0.20f;
+    CHECK(limiter.evaluate(0, f, 1232) == D::SendEdge);
+    CHECK(limiter.evaluate(0, f, 1251) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1252) == D::SendReinforce);
+    CHECK(limiter.evaluate(0, f, 1272) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1301) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1302) == D::SendKeepalive);  // 50 ms active keepalive
+
+    // Return-to-neutral bypasses throttle immediately (even 2 ms after previous send).
+    f.rightX = 0.0f;
+    f.rightY = 0.0f;
+    CHECK(limiter.evaluate(0, f, 1304) == D::SendEdge);
+    // Single reinforce 20 ms later, then idle keepalive at 200 ms.
+    CHECK(limiter.evaluate(0, f, 1323) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1324) == D::SendReinforce);
+    CHECK(limiter.evaluate(0, f, 1374) == D::Skip);
+    CHECK(limiter.evaluate(0, f, 1524) == D::SendKeepalive);
+
+    // Button press/release and trigger zero-crossing bypass throttle immediately.
+    f.buttons = kA;
+    CHECK(limiter.evaluate(0, f, 1526) == D::SendEdge);
+    f.buttons = 0;
+    CHECK(limiter.evaluate(0, f, 1528) == D::SendEdge);
+    f.rightTrigger = 0.5f;
+    CHECK(limiter.evaluate(0, f, 1530) == D::SendEdge);
+    f.rightTrigger = 0.8f;
+    CHECK(limiter.evaluate(0, f, 1534) == D::Throttle);
+    f.rightTrigger = 0.0f;
+    CHECK(limiter.evaluate(0, f, 1536) == D::SendEdge);
+
+    // Invalid slot safely skipped.
+    CHECK(limiter.evaluate(-1, f, 1600) == D::Skip);
+    CHECK(limiter.evaluate(4, f, 1600) == D::Skip);
+
+    // v3 0x26 sequence wrap: must never emit 0 (wraps 0xFFFF -> 1).
+    GfnInputEncoder enc;
+    const uint8_t v3Hs[] = {0x0e, 0x02, 0x03, 0x00};
+    CHECK(enc.acceptHandshake(v3Hs, sizeof v3Hs));
+    CHECK(enc.padSequence(0) == 1u);
+    uint16_t lastSeq = 0;
+    uint16_t nextAfterFFFF = 0;
+    for (uint32_t i = 0; i < 65537u; ++i) {
+        const auto pkt = enc.encodeGamepad(f, i * 1000ULL, true);
+        CHECK(pkt.size() == 54);
+        CHECK(pkt[9] == 0x26u && pkt[10] == 0u);
+        const uint16_t seq = static_cast<uint16_t>((static_cast<uint16_t>(pkt[11]) << 8) | pkt[12]);
+        CHECK(seq != 0u);
+        if (lastSeq == 0xFFFFu) nextAfterFFFF = seq;
+        lastSeq = seq;
+    }
+    CHECK(nextAfterFFFF == 1u);
+}
+
+static void testFpsPacer() {
+    using xc::app::FpsPacer;
+
+    // Unlimited always allows.
+    FpsPacer p;
+    for (uint64_t t = 0; t < 100000; t += 1000) {
+        CHECK(p.allow(t, 0));
+    }
+
+    // 60 FPS input under 30 FPS limit allows exactly 30 of 60 frames.
+    p.reset();
+    int allowed60 = 0;
+    for (int i = 0; i < 60; ++i) {
+        const uint64_t t = static_cast<uint64_t>(i) * 16667ull;
+        if (p.allow(t, 30)) ++allowed60;
+    }
+    CHECK(allowed60 == 30);
+
+    // Native 30 FPS input with alternating jitter (late +12 ms, then early -12 ms)
+    // must allow 100% of frames with zero false drops.
+    p.reset();
+    int allowed30 = 0;
+    for (int i = 0; i < 30; ++i) {
+        const uint64_t base = static_cast<uint64_t>(i) * 33333ull;
+        const uint64_t t = (i % 2 == 1) ? (base + 12000ull) : base;
+        if (p.allow(t, 30)) ++allowed30;
+    }
+    CHECK(allowed30 == 30);
+
+    // Post-stall burst: first frame after a 500 ms stall is allowed, +2 ms burst frame is dropped.
+    p.reset();
+    CHECK(p.allow(0, 30));
+    CHECK(p.allow(500000ull, 30));
+    CHECK(!p.allow(502000ull, 30));
+    CHECK(p.allow(533333ull, 30));
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -5462,4 +5864,7 @@ void runStreamTests() {
     testLote1NetworkGfnAndWatchdog();
     testIssue956H264ReceiverCapsAndOom();
     testIssue950GfnKeepaliveTlsCloseVsBye();
+    testGfnSessionPersistenceAndResume();
+    testGfnGamepadBurstLimiterAndSeqWrap();
+    testFpsPacer();
 }

@@ -174,7 +174,9 @@ std::vector<uint8_t> GfnInputEncoder::wrap(std::vector<uint8_t> packet, uint64_t
     if (pad >= 0) {
         packet[at++] = 0x26;
         packet[at++] = static_cast<uint8_t>(pad);
-        put16be(packet.data(), at, padSequence_[pad]++);
+        const uint16_t seq = padSequence_[pad];
+        padSequence_[pad] = (seq == 0xFFFFu) ? 1u : static_cast<uint16_t>(seq + 1u);
+        put16be(packet.data(), at, seq);
         at += 2;
     }
     packet[at++] = sized ? 0x21 : 0x22;
@@ -551,6 +553,74 @@ void forEachControlEvent(const uint8_t* data, size_t len,
             rumble(v);
         }
     }
+}
+
+GfnGamepadBurstLimiter::WireState GfnGamepadBurstLimiter::quantize(const GamepadFrame& f) {
+    WireState w;
+    w.buttons = f.buttons;
+    w.lTrig = scaleTrigger(f.leftTrigger);
+    w.rTrig = scaleTrigger(f.rightTrigger);
+    w.lx = scaleAxis(f.leftX);
+    w.ly = scaleAxis(f.leftY);
+    w.rx = scaleAxis(f.rightX);
+    w.ry = scaleAxis(f.rightY);
+    return w;
+}
+
+void GfnGamepadBurstLimiter::reset() {
+    for (auto& s : slots_) s = Slot{};
+}
+
+GfnGamepadBurstLimiter::Decision GfnGamepadBurstLimiter::evaluate(int slot, const GamepadFrame& frame, uint64_t nowMs) {
+    if (slot < 0 || slot >= 4) return Decision::Skip;
+    Slot& s = slots_[slot];
+    const WireState q = quantize(frame);
+    if (!s.initialized) {
+        s.initialized = true;
+        s.lastSent = q;
+        s.lastSentMs = nowMs;
+        s.reinforceAtMs = 0;
+        return Decision::SendEdge;
+    }
+    const WireState& prev = s.lastSent;
+    const bool signFlip =
+        (q.lx != 0 && prev.lx != 0 && ((q.lx > 0) != (prev.lx > 0))) ||
+        (q.ly != 0 && prev.ly != 0 && ((q.ly > 0) != (prev.ly > 0))) ||
+        (q.rx != 0 && prev.rx != 0 && ((q.rx > 0) != (prev.rx > 0))) ||
+        (q.ry != 0 && prev.ry != 0 && ((q.ry > 0) != (prev.ry > 0)));
+    const bool isEdge =
+        (q.buttons != prev.buttons) ||
+        ((q.lTrig == 0) != (prev.lTrig == 0)) ||
+        ((q.rTrig == 0) != (prev.rTrig == 0)) ||
+        ((q.lx == 0 && q.ly == 0) != (prev.lx == 0 && prev.ly == 0)) ||
+        ((q.rx == 0 && q.ry == 0) != (prev.rx == 0 && prev.ry == 0)) ||
+        signFlip;
+    if (isEdge) {
+        s.lastSent = q;
+        s.lastSentMs = nowMs;
+        s.reinforceAtMs = nowMs + kEdgeReinforceMs;
+        return Decision::SendEdge;
+    }
+    if (q != prev) {
+        if (nowMs >= s.lastSentMs && (nowMs - s.lastSentMs) < kAnalogMinIntervalMs) {
+            return Decision::Throttle;
+        }
+        s.lastSent = q;
+        s.lastSentMs = nowMs;
+        s.reinforceAtMs = 0;
+        return Decision::Send;
+    }
+    if (s.reinforceAtMs != 0 && nowMs >= s.reinforceAtMs) {
+        s.reinforceAtMs = 0;
+        s.lastSentMs = nowMs;
+        return Decision::SendReinforce;
+    }
+    const uint64_t keepaliveMs = q.isNeutral() ? kIdleKeepaliveMs : kActiveKeepaliveMs;
+    if (nowMs >= s.lastSentMs && (nowMs - s.lastSentMs) >= keepaliveMs) {
+        s.lastSentMs = nowMs;
+        return Decision::SendKeepalive;
+    }
+    return Decision::Skip;
 }
 
 }  // namespace xc::stream

@@ -146,6 +146,14 @@ struct StreamSession::Impl {
 
     std::mutex gfnInputMutex;
     GfnInputEncoder gfnInput;
+    GfnGamepadBurstLimiter gfnPadLimiter;
+    uint64_t gfnPadSentCount = 0;
+    uint64_t gfnPadThrottledCount = 0;
+    uint64_t gfnPadEdgeCount = 0;
+    uint64_t gfnPadReinforceCount = 0;
+    uint64_t gfnPadBufferedDrops = 0;
+    uint64_t gfnPadStatsLogMs = 0;
+    bool gfnPadSeqWrapLogged = false;
 
     std::atomic<bool> open{false};
     std::atomic<bool> resolutionPending{false};  // 1440: asked at the first video frame
@@ -782,6 +790,10 @@ struct StreamSession::Impl {
             {
                 std::lock_guard<std::mutex> lock(gfnInputMutex);
                 handshake = gfnInput.acceptHandshake(data, bytes->size());
+                if (handshake) {
+                    gfnPadLimiter.reset();
+                    gfnPadStatsLogMs = platform::nowMs();
+                }
                 protoVer = gfnInput.protocolVersion();
                 wireMask = gfnInput.wireConnectedMask(0);
             }
@@ -2051,6 +2063,83 @@ void StreamSession::sendGamepad(const GamepadFrame& frame) {
         for (auto& ms : d.lastPadMs) ms = 0;  // and every pad's state right away
     }
     uint64_t now = platform::nowMs();
+    if (!d.transportCfg.requiresXboxHandshake) {
+        auto inputSnap = d.snapshotInput();
+        auto reliable = d.snapshotInputReliable();
+        const bool partial = inputSnap && inputSnap != reliable && inputSnap->isOpen();
+        if (!partial) inputSnap = reliable;
+        std::vector<uint8_t> pkt;
+        uint16_t protoVer = 2;
+        uint16_t wireMask = 0;
+        uint16_t seqBefore = 0;
+        uint16_t seqAfter = 0;
+        bool wrapped = false;
+        bool logStats = false;
+        uint64_t sSent = 0, sEdges = 0, sReinf = 0, sThrot = 0, sBufDrop = 0;
+        size_t bufferedNow = 0;
+        {
+            std::lock_guard<std::mutex> lock(d.gfnInputMutex);
+            const auto decision = d.gfnPadLimiter.evaluate(frame.index, frame, now);
+            if (decision == GfnGamepadBurstLimiter::Decision::Skip) return;
+            if (decision == GfnGamepadBurstLimiter::Decision::Throttle) {
+                ++d.gfnPadThrottledCount;
+                return;
+            }
+            if (decision == GfnGamepadBurstLimiter::Decision::Send && inputSnap) {
+                bufferedNow = inputSnap->bufferedAmount();
+                if (bufferedNow > 32768) {
+                    ++d.gfnPadBufferedDrops;
+                    return;
+                }
+            }
+            seqBefore = d.gfnInput.padSequence(frame.index);
+            pkt = d.gfnInput.encodeGamepad(frame, d.gfnTimestampUs(), partial);
+            seqAfter = d.gfnInput.padSequence(frame.index);
+            if (partial && seqBefore == 0xFFFFu && seqAfter == 1u && !d.gfnPadSeqWrapLogged) {
+                d.gfnPadSeqWrapLogged = true;
+                wrapped = true;
+            }
+            protoVer = d.gfnInput.protocolVersion();
+            wireMask = d.gfnInput.wireConnectedMask(frame.index);
+            ++d.gfnPadSentCount;
+            if (decision == GfnGamepadBurstLimiter::Decision::SendEdge) ++d.gfnPadEdgeCount;
+            if (decision == GfnGamepadBurstLimiter::Decision::SendReinforce) ++d.gfnPadReinforceCount;
+            if (d.gfnPadStatsLogMs == 0) d.gfnPadStatsLogMs = now;
+            if (now >= d.gfnPadStatsLogMs && (now - d.gfnPadStatsLogMs) >= 120000) {
+                sSent = d.gfnPadSentCount;
+                sEdges = d.gfnPadEdgeCount;
+                sReinf = d.gfnPadReinforceCount;
+                sThrot = d.gfnPadThrottledCount;
+                sBufDrop = d.gfnPadBufferedDrops;
+                d.gfnPadSentCount = d.gfnPadEdgeCount = d.gfnPadReinforceCount = 0;
+                d.gfnPadThrottledCount = d.gfnPadBufferedDrops = 0;
+                d.gfnPadStatsLogMs = now;
+                logStats = true;
+            }
+        }
+        if (inputSnap) bufferedNow = inputSnap->bufferedAmount();
+        if (wrapped) {
+            XC_LOGW("GFN gamepad sequence wrapped 0xFFFF -> 1 (slot=%u)", static_cast<unsigned>(frame.index));
+        }
+        Impl::sendBinary(inputSnap, pkt);
+        if (d.gfnPadSendLogs.fetch_add(1, std::memory_order_relaxed) < 3) {
+            XC_LOGI("GFN gamepad send #%d (slot=%u wireMask=0x%04x btn=0x%04x proto=v%u partial=%d bytes=%zu)",
+                    d.gfnPadSendLogs.load(std::memory_order_relaxed),
+                    static_cast<unsigned>(frame.index), static_cast<unsigned>(wireMask),
+                    static_cast<unsigned>(frame.buttons), static_cast<unsigned>(protoVer),
+                    partial ? 1 : 0, pkt.size());
+        }
+        if (logStats) {
+            XC_LOGI("GFN gamepad stats (120s): sent=%llu edges=%llu reinforce=%llu throttled=%llu bufDrop=%llu buffered=%zu seq=%u",
+                    static_cast<unsigned long long>(sSent),
+                    static_cast<unsigned long long>(sEdges),
+                    static_cast<unsigned long long>(sReinf),
+                    static_cast<unsigned long long>(sThrot),
+                    static_cast<unsigned long long>(sBufDrop),
+                    bufferedNow, static_cast<unsigned>(seqAfter));
+        }
+        return;
+    }
     if (frame.index < 4) {
         uint64_t& lastMs = d.lastPadMs[frame.index];
         if (lastMs && frame == d.lastPad[frame.index] && now - lastMs < Impl::kPadRepeatMs) return;
@@ -2066,29 +2155,6 @@ void StreamSession::sendGamepad(const GamepadFrame& frame) {
         XC_LOGI("input: first kMenu sent (pad %u)", frame.index);
     }
     auto inputSnap = d.snapshotInput();
-    if (!d.transportCfg.requiresXboxHandshake) {
-        auto reliable = d.snapshotInputReliable();
-        const bool partial = inputSnap && inputSnap != reliable && inputSnap->isOpen();
-        if (!partial) inputSnap = reliable;
-        std::vector<uint8_t> pkt;
-        uint16_t protoVer = 2;
-        uint16_t wireMask = 0;
-        {
-            std::lock_guard<std::mutex> lock(d.gfnInputMutex);
-            pkt = d.gfnInput.encodeGamepad(frame, d.gfnTimestampUs(), partial);
-            protoVer = d.gfnInput.protocolVersion();
-            wireMask = d.gfnInput.wireConnectedMask(frame.index);
-        }
-        Impl::sendBinary(inputSnap, pkt);
-        if (d.gfnPadSendLogs.fetch_add(1, std::memory_order_relaxed) < 3) {
-            XC_LOGI("GFN gamepad send #%d (slot=%u wireMask=0x%04x btn=0x%04x proto=v%u partial=%d bytes=%zu)",
-                    d.gfnPadSendLogs.load(std::memory_order_relaxed),
-                    static_cast<unsigned>(frame.index), static_cast<unsigned>(wireMask),
-                    static_cast<unsigned>(frame.buttons), static_cast<unsigned>(protoVer),
-                    partial ? 1 : 0, pkt.size());
-        }
-        return;
-    }
     uint8_t reportBuf[stream::kGamepadReportSize];
     size_t reportLen = stream::writeGamepadReport(reportBuf, sizeof(reportBuf), d.inputSequence++, d.nowMs(), frame);
     Impl::sendBinary(inputSnap, reportBuf, reportLen);

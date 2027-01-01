@@ -106,6 +106,9 @@ Overlay g_overlayShown;
 bool g_frontPending = false, g_overlayPending = false;  // not uploaded yet
 uint64_t g_lastVideoPresentUs = 0;
 std::atomic<bool> g_highRefresh{false};
+uint32_t g_diagHanded = 0, g_diagMailboxOverwrite = 0;  // under g_mailboxMutex
+uint32_t g_diagFrontOverwrite = 0, g_diagDrawGpuFail = 0, g_diagGpuPresented = 0, g_diagOverlayRepaints = 0;  // main thread
+uint64_t g_diagWindowStartUs = 0, g_diagLastPumpUs = 0, g_diagMaxPumpGapUs = 0;    // main thread
 
 std::recursive_mutex g_frameMutex;  // display.h's: held around a draw and its present()
 Frame g_back;             // being drawn (under g_frameMutex)
@@ -321,10 +324,14 @@ bool drawGpuFront() {
                                  : gpu::drawYuv420(g_front.y.data(), g_front.u.data(), g_front.v.data(), g_front.width,
                                                    cw, cw, g_front.width, g_front.height, kWaitSwapchain);
         }
-        if (!drawn) return false;
+        if (!drawn) {
+            ++g_diagDrawGpuFail;
+            return false;
+        }
     } else {
         return false;
     }
+    const bool hadNewVideo = g_frontPending && g_front.kind == Kind::Video;
     g_frontPending = false;
     g_overlayPending = false;
     if (!g_shown) {
@@ -333,6 +340,8 @@ bool drawGpuFront() {
     }
     gpu::present();
     if (g_front.kind == Kind::Video) {
+        if (hadNewVideo) ++g_diagGpuPresented;
+        else ++g_diagOverlayRepaints;
         g_lastVideoPresentUs = platform::nowUs();
         g_pendingShows.push_back({gpu::lastPresentId(), g_front.id});
         if (g_pendingShows.size() > 16) g_pendingShows.pop_front();  // never shown (hidden window)
@@ -637,6 +646,10 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v, int stride
 void present() {
     std::lock_guard<std::mutex> lock(g_mailboxMutex);
     if (g_back.kind == Kind::None) return;
+    if (g_back.kind == Kind::Video) {
+        ++g_diagHanded;
+        if (g_mailboxFull && g_mailbox.kind == Kind::Video) ++g_diagMailboxOverwrite;
+    }
     g_back.id = ++g_handed;
     g_lastHanded = g_handed;
     std::swap(g_back, g_mailbox);  // a frame pump() didn't take is dropped
@@ -687,6 +700,38 @@ void pump() {
         std::lock_guard<std::mutex> lock(g_mailboxMutex);
         wantSwap = g_mailboxFull;
     }
+    const uint64_t pumpNowUs = platform::nowUs();
+    if (g_front.kind == Kind::Video || wantSwap) {
+        if (g_diagWindowStartUs == 0) g_diagWindowStartUs = pumpNowUs;
+        if (g_diagLastPumpUs != 0 && pumpNowUs >= g_diagLastPumpUs) {
+            const uint64_t gapUs = pumpNowUs - g_diagLastPumpUs;
+            if (gapUs < 1'000'000ull && gapUs > g_diagMaxPumpGapUs) g_diagMaxPumpGapUs = gapUs;
+        }
+        g_diagLastPumpUs = pumpNowUs;
+        if (pumpNowUs >= g_diagWindowStartUs && (pumpNowUs - g_diagWindowStartUs) >= 60'000'000ull) {
+            uint32_t handed = 0, mbxDrop = 0;
+            {
+                std::lock_guard<std::mutex> lock(g_mailboxMutex);
+                handed = g_diagHanded;
+                mbxDrop = g_diagMailboxOverwrite;
+                g_diagHanded = 0;
+                g_diagMailboxOverwrite = 0;
+            }
+            if (handed > 0 || g_diagGpuPresented > 0) {
+                const double sec = static_cast<double>(pumpNowUs - g_diagWindowStartUs) / 1e6;
+                XC_LOGI("display: video pacing (%.1fs): handed=%u presented=%u (%.1f fps) mbxDrop=%u frontDrop=%u gpuFail=%u ovRepaint=%u maxPumpGap=%.1f ms",
+                        sec, handed, g_diagGpuPresented, sec > 0.0 ? g_diagGpuPresented / sec : 0.0,
+                        mbxDrop, g_diagFrontOverwrite, g_diagDrawGpuFail, g_diagOverlayRepaints,
+                        static_cast<double>(g_diagMaxPumpGapUs) / 1000.0);
+            }
+            g_diagFrontOverwrite = 0;
+            g_diagDrawGpuFail = 0;
+            g_diagGpuPresented = 0;
+            g_diagOverlayRepaints = 0;
+            g_diagMaxPumpGapUs = 0;
+            g_diagWindowStartUs = pumpNowUs;
+        }
+    }
     if (wantSwap) {
         bool slotIdle = true;
         if (g_front.inGpuSlot && g_front.gpuSlotId >= 0 && g_gpuSlotsReady.load(std::memory_order_relaxed)) {
@@ -695,6 +740,9 @@ void pump() {
         if (slotIdle) {
             std::lock_guard<std::mutex> lock(g_mailboxMutex);
             if (g_mailboxFull) {
+                if (g_frontPending && g_front.kind == Kind::Video && g_mailbox.kind == Kind::Video) {
+                    ++g_diagFrontOverwrite;
+                }
                 std::swap(g_front, g_mailbox);
                 g_mailboxFull = false;
                 g_frontPending = true;

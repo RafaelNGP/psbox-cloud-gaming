@@ -8,12 +8,14 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D lumaTex;      // linear R8_UNORM
 layout(binding = 1) uniform sampler2D chromaUVTex;  // linear R8G8_UNORM
 layout(binding = 2) uniform writeonly image2D target;
+layout(binding = 3) uniform sampler2D overlayTex;   // linear, alpha = coverage
 
 layout(push_constant) uniform Constants {
-    ivec4 viewport;  // [vpX, vpY, vpW, vpH]
-    vec4  srcRect;   // [sx0, sy0, sx1 - sx0, sy1 - sy0] in luma pixels
-    uint  swapUV;    // 0 = NV12 (U,V), 1 = NV21 (V,U)
-    float dither;    // 1.0 = IGN 8-bit dither, 0.0 = off
+    ivec4 viewport;       // [vpX, vpY, vpW, vpH]
+    vec4  srcRect;        // [sx0, sy0, sx1 - sx0, sy1 - sy0] in luma pixels
+    uint  swapUV;         // 0 = NV12 (U,V), 1 = NV21 (V,U)
+    float dither;         // 1.0 = IGN 8-bit dither, 0.0 = off
+    float overlayOpacity; // 0.0 = no overlay, 1.0 = blend overlayTex
 } pc;
 
 void main() {
@@ -46,6 +48,11 @@ void main() {
         l - 0.1873 * s * u - 0.4681 * s * v,
         l + 1.8556 * s * u
     );
+
+    if (pc.overlayOpacity > 0.0) {
+        vec4 o = texture(overlayTex, t);
+        rgb = mix(rgb, o.rgb, o.a * pc.overlayOpacity);
+    }
 
     if (pc.dither > 0.0) {
         float n = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))));

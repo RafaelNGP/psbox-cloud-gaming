@@ -4,6 +4,7 @@
 #include "display/gpu.h"
 
 #include "platform/platform.h"
+#include "util/fs.h"
 #include "util/log.h"
 
 #define VK_NO_PROTOTYPES
@@ -79,6 +80,7 @@ namespace {
     X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout)                                               \
     X(CreatePipelineLayout) X(DestroyPipelineLayout)                                                         \
     X(CreateComputePipelines) X(DestroyPipeline)                                                             \
+    X(CreatePipelineCache) X(GetPipelineCacheData) X(DestroyPipelineCache)                                   \
     X(CreateDescriptorPool) X(DestroyDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets)       \
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch)                           \
     X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage)
@@ -156,6 +158,7 @@ struct State {
     bool fifoLatestReady = false;
     uint64_t presented = 0;  // the last present id
 
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     Pipeline yuv, nv12, nv21, nv12Direct, easu, rcas;
     // Anime4K x2 (S): four convolutions at the picture's size, then the
@@ -163,6 +166,7 @@ struct State {
     // display box is already 2x); in place of EASU when chosen.
     Pipeline a4kConv[4], a4kD2s;
     VkDescriptorSet a4kConvSets[4]{}, a4kD2sSet = VK_NULL_HANDLE, easuA4kSet = VK_NULL_HANDLE;
+    bool a4kPipelinesAttempted = false;
     bool a4kReady = false;
     // Anime4K Restore (S): four convolutions that clean compression artefacts
     // off the picture before it is upscaled (FSR or Anime4K), in place.
@@ -196,9 +200,28 @@ struct State {
 State g;
 
 // The overlay, as setOverlay() left it (any thread).
+struct OverlayRect {
+    int x = 0, y = 0, w = 0, h = 0;
+    bool empty() const { return w <= 0 || h <= 0; }
+};
+
+OverlayRect unionOverlayRect(OverlayRect a, OverlayRect b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    const int x0 = std::max(0, std::min(a.x, b.x));
+    const int y0 = std::max(0, std::min(a.y, b.y));
+    const int x1 = std::min(static_cast<int>(kUiW), std::max(a.x + a.w, b.x + b.w));
+    const int y1 = std::min(static_cast<int>(kUiH), std::max(a.y + a.h, b.y + b.h));
+    if (x1 <= x0 || y1 <= y0) return {};
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
 std::mutex g_overlayMutex;
 std::vector<uint32_t> g_overlayPixels(kUiW* kUiH, 0);
 bool g_overlayDirty = false, g_overlayShown = false;
+OverlayRect g_overlayPrevRect{};
+OverlayRect g_overlayDirtyRect{};
+bool g_overlayImageInit = false;
 std::atomic<int> g_sharpness{0};
 std::atomic<int> g_deband{1};
 std::atomic<int> g_upscaler{0};  // 0 FSR (EASU), 1 Anime4K
@@ -221,8 +244,10 @@ PFN_vkWaitForPresentKHR vkWaitForPresentKHR = nullptr;
 // The last frame known on the screen: its present id and when (us).
 std::atomic<uint64_t> g_shownId{0}, g_shownAtUs{0};
 // How long acquiring waited for the display to free an image (FIFO: the
-// frame before went on screen), logged every 600 frames.
+// frame before went on screen), plus fence and present waits, logged every 600 frames.
 uint64_t g_acquireWaitUs = 0, g_acquireWaitMaxUs = 0, g_acquires = 0;
+uint64_t g_fenceWaitUs = 0, g_fenceWaitMaxUs = 0;
+uint64_t g_presentWaitUs = 0, g_presentWaitMaxUs = 0;
 
 bool fail(const char* step, VkResult r) {
     // Acquire, submit and present fail every frame when they fail at all:
@@ -806,6 +831,52 @@ void destroyPipeline(Pipeline& p) {
     p = Pipeline{};
 }
 
+std::string pipelineCachePath() {
+    const std::string dir = platform::dataDir();
+    return dir.empty() ? std::string{} : (dir + "/vk_pipeline_cache.bin");
+}
+
+void initPipelineCache() {
+    if (!vkCreatePipelineCache) return;
+    std::string blob;
+    const std::string path = pipelineCachePath();
+    if (!path.empty()) {
+        if (!fs::readFile(path, blob) || blob.size() > (32u << 20)) blob.clear();
+    }
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    ci.initialDataSize = blob.size();
+    ci.pInitialData = blob.empty() ? nullptr : blob.data();
+    VkResult r = vkCreatePipelineCache(g.device, &ci, nullptr, &g.pipelineCache);
+    if (r != VK_SUCCESS && !blob.empty()) {
+        blob.clear();
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        r = vkCreatePipelineCache(g.device, &ci, nullptr, &g.pipelineCache);
+    }
+    if (r == VK_SUCCESS && g.pipelineCache != VK_NULL_HANDLE) {
+        XC_LOGI("gpu: pipeline cache %s (%zu bytes)", blob.empty() ? "created" : "loaded", blob.size());
+    } else {
+        g.pipelineCache = VK_NULL_HANDLE;
+    }
+}
+
+void savePipelineCache() {
+    if (!g.pipelineCache || !vkGetPipelineCacheData) return;
+    const std::string path = pipelineCachePath();
+    if (path.empty()) return;
+    size_t bytes = 0;
+    if (vkGetPipelineCacheData(g.device, g.pipelineCache, &bytes, nullptr) != VK_SUCCESS ||
+        bytes == 0 || bytes > (32u << 20)) {
+        return;
+    }
+    std::string out(bytes, '\0');
+    if (vkGetPipelineCacheData(g.device, g.pipelineCache, &bytes, out.data()) != VK_SUCCESS || bytes == 0) {
+        return;
+    }
+    out.resize(bytes);
+    fs::writeFileAtomic(path, out);
+}
+
 bool createPipeline(Pipeline& p, const uint32_t* code, size_t bytes, const VkDescriptorSetLayoutBinding* bindings,
                     uint32_t bindingCount, uint32_t pushBytes) {
     VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -830,7 +901,7 @@ bool createPipeline(Pipeline& p, const uint32_t* code, size_t bytes, const VkDes
     info.stage.module = shader;
     info.stage.pName = "main";
     info.layout = p.layout;
-    VkResult r = vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &info, nullptr, &p.pipeline);
+    VkResult r = vkCreateComputePipelines(g.device, g.pipelineCache, 1, &info, nullptr, &p.pipeline);
     if (vkDestroyShaderModule) vkDestroyShaderModule(g.device, shader, nullptr);
     return r == VK_SUCCESS;
 }
@@ -896,11 +967,13 @@ void bindSwapchainSets() {
             writeSampled(g.nv12DirectSets[i], 0, g.luma.view, g.linear);
             writeSampled(g.nv12DirectSets[i], 1, g.chromaUV.view, g.linear);
             writeStorage(g.nv12DirectSets[i], 2, g.views[i]);
+            writeSampled(g.nv12DirectSets[i], 3, g.overlay.view, g.linear);
         }
     }
 }
 
 bool createPipelines() {
+    initPipelineCache();
     VkSamplerCreateInfo s{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     s.addressModeU = s.addressModeV = s.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     s.magFilter = s.minFilter = VK_FILTER_NEAREST;
@@ -912,34 +985,24 @@ bool createPipelines() {
     const VkDescriptorSetLayoutBinding yuv[] = {binding(0, sampled), binding(1, sampled), binding(2, sampled),
                                                 binding(3, storage)};
     const VkDescriptorSetLayoutBinding nv12[] = {binding(0, sampled), binding(1, sampled), binding(2, storage)};
+    const VkDescriptorSetLayoutBinding nv12DirectBindings[] = {binding(0, sampled), binding(1, sampled),
+                                                             binding(2, storage), binding(3, sampled)};
     const VkDescriptorSetLayoutBinding easu[] = {binding(0, sampled), binding(1, storage)};
     const VkDescriptorSetLayoutBinding rcas[] = {binding(0, storage), binding(1, sampled), binding(2, storage)};
     if (!createPipeline(g.yuv, kShader_yuv2rgb, sizeof kShader_yuv2rgb, yuv, 4, 28) ||
         !createPipeline(g.nv12, kShader_nv122rgb, sizeof kShader_nv122rgb, nv12, 3, 28) ||
         !createPipeline(g.nv21, kShader_nv212rgb, sizeof kShader_nv212rgb, nv12, 3, 28) ||
-        !createPipeline(g.nv12Direct, kShader_nv12_direct, sizeof kShader_nv12_direct, nv12, 3, 40) ||
+        !createPipeline(g.nv12Direct, kShader_nv12_direct, sizeof kShader_nv12_direct, nv12DirectBindings, 4, 44) ||
         !createPipeline(g.easu, kShader_easu, sizeof kShader_easu, easu, 2, 68) ||
         !createPipeline(g.rcas, kShader_rcas, sizeof kShader_rcas, rcas, 3, 48)) {
         XC_LOGE("gpu: the FSR pipelines");
         return false;
     }
-    {
-        const VkDescriptorSetLayoutBinding conv[] = {binding(0, storage), binding(1, storage)};
-        const VkDescriptorSetLayoutBinding d2s[] = {binding(0, storage), binding(1, sampled), binding(2, storage)};
-        const uint32_t* code[4] = {kShader_a4k_s_conv0, kShader_a4k_s_conv1, kShader_a4k_s_conv2, kShader_a4k_s_conv3};
-        const size_t bytes[4] = {sizeof kShader_a4k_s_conv0, sizeof kShader_a4k_s_conv1, sizeof kShader_a4k_s_conv2,
-                                 sizeof kShader_a4k_s_conv3};
-        g.a4kReady = createPipeline(g.a4kD2s, kShader_a4k_d2s, sizeof kShader_a4k_d2s, d2s, 3, 0);
-        for (int i = 0; i < 4 && g.a4kReady; ++i) g.a4kReady = createPipeline(g.a4kConv[i], code[i], bytes[i], conv, 2, 0);
-        if (!g.a4kReady) XC_LOGD("gpu: no Anime4K pipelines; FSR only");
-        const uint32_t* rcode[4] = {kShader_a4k_r_conv0, kShader_a4k_r_conv1, kShader_a4k_r_conv2, kShader_a4k_r_conv3};
-        const size_t rbytes[4] = {sizeof kShader_a4k_r_conv0, sizeof kShader_a4k_r_conv1, sizeof kShader_a4k_r_conv2,
-                                  sizeof kShader_a4k_r_conv3};
-        g.restoreReady = g.a4kReady;  // it uses the same feature maps
-        for (int i = 0; i < 4 && g.restoreReady; ++i)
-            g.restoreReady = createPipeline(g.restoreConv[i], rcode[i], rbytes[i], conv, 2, 0);
-        if (g.a4kReady && !g.restoreReady) XC_LOGD("gpu: no Anime4K Restore pipelines");
-    }
+    // Anime4K/Restore CNN pipelines are compiled lazily on first use (ensureAnime4kPipelines).
+    g.a4kPipelinesAttempted = false;
+    g.a4kReady = false;
+    g.restoreReady = false;
+    savePipelineCache();
     const VkDescriptorPoolSize sizes[] = {{sampled, 80}, {storage, 80}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = 64;
@@ -954,13 +1017,6 @@ bool createPipelines() {
     for (uint32_t i = 0; i < 8; ++i) g.rcasSets[i] = allocateSet(g.rcas);
     for (uint32_t i = 0; i < 8; ++i) g.rcasVideoDirectSets[i] = allocateSet(g.rcas);
     for (uint32_t i = 0; i < 8; ++i) g.nv12DirectSets[i] = allocateSet(g.nv12Direct);
-    if (g.a4kReady) {
-        for (int i = 0; i < 4; ++i) g.a4kConvSets[i] = allocateSet(g.a4kConv[i]);
-        g.a4kD2sSet = allocateSet(g.a4kD2s);
-        g.easuA4kSet = allocateSet(g.easu);
-    }
-    if (g.restoreReady)
-        for (int i = 0; i < 4; ++i) g.restoreSets[i] = allocateSet(g.restoreConv[i]);
 
     // The images every frame uses; the video's come with its first picture.
     const VkImageUsageFlags upload = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -976,7 +1032,12 @@ bool createPipelines() {
     writeSampled(g.easuUiSet, 0, g.ui.view, g.linear);
     bindSwapchainSets();
     std::memset(g.overlayStaging.map, 0, g.overlayStaging.size);
-    g_overlayDirty = true;  // the first frame clears the overlay image
+    {
+        std::lock_guard<std::mutex> lock(g_overlayMutex);
+        g_overlayImageInit = false;
+        g_overlayDirty = true;  // the first frame clears the overlay image
+        g_overlayDirtyRect = {0, 0, static_cast<int>(kUiW), static_cast<int>(kUiH)};
+    }
     return true;
 }
 
@@ -1149,15 +1210,59 @@ bool videoImages(uint32_t w, uint32_t h) {
             writeSampled(g.nv12DirectSets[i], 0, g.luma.view, g.linear);
             writeSampled(g.nv12DirectSets[i], 1, g.chromaUV.view, g.linear);
             writeStorage(g.nv12DirectSets[i], 2, g.views[i]);
+            writeSampled(g.nv12DirectSets[i], 3, g.overlay.view, g.linear);
         }
     }
     XC_LOGI("gpu: video images %ux%u", w, h);
     return true;
 }
 
+void ensureAnime4kPipelines() {
+    if (g.a4kPipelinesAttempted) return;
+    g.a4kPipelinesAttempted = true;
+    const uint64_t t0 = platform::nowMs();
+    const VkDescriptorType sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const VkDescriptorSetLayoutBinding conv[] = {binding(0, storage), binding(1, storage)};
+    const VkDescriptorSetLayoutBinding d2s[] = {binding(0, storage), binding(1, sampled), binding(2, storage)};
+    const uint32_t* code[4] = {kShader_a4k_s_conv0, kShader_a4k_s_conv1, kShader_a4k_s_conv2, kShader_a4k_s_conv3};
+    const size_t bytes[4] = {sizeof kShader_a4k_s_conv0, sizeof kShader_a4k_s_conv1, sizeof kShader_a4k_s_conv2,
+                             sizeof kShader_a4k_s_conv3};
+    g.a4kReady = createPipeline(g.a4kD2s, kShader_a4k_d2s, sizeof kShader_a4k_d2s, d2s, 3, 0);
+    for (int i = 0; i < 4 && g.a4kReady; ++i) g.a4kReady = createPipeline(g.a4kConv[i], code[i], bytes[i], conv, 2, 0);
+    const uint32_t* rcode[4] = {kShader_a4k_r_conv0, kShader_a4k_r_conv1, kShader_a4k_r_conv2, kShader_a4k_r_conv3};
+    const size_t rbytes[4] = {sizeof kShader_a4k_r_conv0, sizeof kShader_a4k_r_conv1, sizeof kShader_a4k_r_conv2,
+                              sizeof kShader_a4k_r_conv3};
+    g.restoreReady = g.a4kReady;  // it uses the same feature maps
+    for (int i = 0; i < 4 && g.restoreReady; ++i)
+        g.restoreReady = createPipeline(g.restoreConv[i], rcode[i], rbytes[i], conv, 2, 0);
+    if (g.a4kReady) {
+        for (int i = 0; i < 4; ++i) g.a4kConvSets[i] = allocateSet(g.a4kConv[i]);
+        g.a4kD2sSet = allocateSet(g.a4kD2s);
+        g.easuA4kSet = allocateSet(g.easu);
+    } else {
+        destroyPipeline(g.a4kD2s);
+        for (int i = 0; i < 4; ++i) destroyPipeline(g.a4kConv[i]);
+    }
+    if (g.restoreReady) {
+        for (int i = 0; i < 4; ++i) g.restoreSets[i] = allocateSet(g.restoreConv[i]);
+    } else {
+        for (int i = 0; i < 4; ++i) destroyPipeline(g.restoreConv[i]);
+    }
+    if (g.a4kReady || g.restoreReady) {
+        savePipelineCache();
+        XC_LOGI("gpu: lazy-compiled Anime4K/Restore pipelines in %llu ms (a4k=%d restore=%d)",
+                static_cast<unsigned long long>(platform::nowMs() - t0),
+                g.a4kReady ? 1 : 0, g.restoreReady ? 1 : 0);
+    } else {
+        XC_LOGD("gpu: no Anime4K pipelines; FSR only");
+    }
+}
+
 // Lazily allocates Anime4K/Restore FP16 images (~66 MB for features[0..1],
 // ~33 MB for 2x a4k at 1080p) only when those shaders are actually enabled.
 void ensureAnime4kImages(uint32_t w, uint32_t h, bool needRestore, bool needA4k) {
+    if (!needRestore && !needA4k) return;
+    ensureAnime4kPipelines();
     const bool wantFeatures = (needRestore && g.restoreReady) || (needA4k && g.a4kReady);
     const bool wantA4k = (needA4k && g.a4kReady);
     const bool hasFeatures = (g.features[0].w == w && g.features[0].h == h &&
@@ -1272,7 +1377,12 @@ bool beginFrame(bool wait) {
         // The previous frame's GPU work, a few ms at most: bounded, so a hung
         // GPU or display costs this frame (drawn on a later call) instead of
         // freezing the video thread and, through the frame mutex, the app.
-        if (vkWaitForFences(g.device, 1, &g.fence, VK_TRUE, kGpuWaitNs) == VK_TIMEOUT) {
+        const uint64_t f0 = platform::nowUs();
+        const VkResult fr = vkWaitForFences(g.device, 1, &g.fence, VK_TRUE, kGpuWaitNs);
+        const uint64_t fWaited = platform::nowUs() - f0;
+        g_fenceWaitUs += fWaited;
+        g_fenceWaitMaxUs = std::max(g_fenceWaitMaxUs, fWaited);
+        if (fr == VK_TIMEOUT) {
             if (g_gpuTimeouts++ % 60 == 0) XC_LOGW("gpu: the previous frame is still not done after 250 ms (%u times)", g_gpuTimeouts);
             return false;
         }
@@ -1351,9 +1461,13 @@ bool beginFrame(bool wait) {
     g_acquireWaitUs += waited;
     g_acquireWaitMaxUs = std::max(g_acquireWaitMaxUs, waited);
     if (++g_acquires == 600) {
-        XC_LOGI("gpu: %u-image swapchain, last 600 frames waited %.2f ms on average (max %.2f) for a free image",
-                g.imageCount, g_acquireWaitUs / 600000.0, g_acquireWaitMaxUs / 1000.0);
+        XC_LOGI("gpu: %u-image swapchain, last 600 frames waited %.2f ms on average (max %.2f) for a free image, fence %.2f/%.2f ms, present %.2f/%.2f ms",
+                g.imageCount, g_acquireWaitUs / 600000.0, g_acquireWaitMaxUs / 1000.0,
+                g_fenceWaitUs / 600000.0, g_fenceWaitMaxUs / 1000.0,
+                g_presentWaitUs / 600000.0, g_presentWaitMaxUs / 1000.0);
         g_acquires = g_acquireWaitUs = g_acquireWaitMaxUs = 0;
+        g_fenceWaitUs = g_fenceWaitMaxUs = 0;
+        g_presentWaitUs = g_presentWaitMaxUs = 0;
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return fail("vkAcquireNextImageKHR", r);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1547,9 +1661,31 @@ void recordOverlay(bool& shown) {
     std::lock_guard<std::mutex> lock(g_overlayMutex);
     shown = g_overlayShown;
     if (!g_overlayDirty) return;
-    std::memcpy(g.overlayStaging.map, g_overlayPixels.data(), g.overlayStaging.size);
-    copyToImage(g.overlayStaging, 0, kUiW, g.overlay);
+    const OverlayRect r = g_overlayDirtyRect;
+    const bool fullUpload = !g_overlayImageInit ||
+                            (r.x == 0 && r.y == 0 && r.w == static_cast<int>(kUiW) && r.h == static_cast<int>(kUiH));
+    if (fullUpload) {
+        std::memcpy(g.overlayStaging.map, g_overlayPixels.data(), g.overlayStaging.size);
+        copyToImage(g.overlayStaging, 0, kUiW, g.overlay);
+        g_overlayImageInit = true;
+    } else if (!r.empty()) {
+        const size_t rowBytes = static_cast<size_t>(r.w) * sizeof(uint32_t);
+        for (int row = 0; row < r.h; ++row) {
+            const uint32_t* src = g_overlayPixels.data() + static_cast<size_t>(r.y + row) * kUiW + r.x;
+            std::memcpy(g.overlayStaging.map + static_cast<size_t>(row) * rowBytes, src, rowBytes);
+        }
+        // Preserve untouched regions of g.overlay across tiled GPUs (never UNDEFINED).
+        barrier(g.overlay.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = 0;
+        copy.bufferRowLength = static_cast<uint32_t>(r.w);
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageOffset = {r.x, r.y, 0};
+        copy.imageExtent = {static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), 1};
+        vkCmdCopyBufferToImage(g.cmd, g.overlayStaging.buffer, g.overlay.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    }
     g_overlayDirty = false;
+    g_overlayDirtyRect = {};
 }
 
 }  // namespace
@@ -1581,6 +1717,7 @@ void shutdown() {
             destroyPipeline(g.a4kConv[i]);
             destroyPipeline(g.restoreConv[i]);
         }
+        if (g.pipelineCache && vkDestroyPipelineCache) vkDestroyPipelineCache(g.device, g.pipelineCache, nullptr);
         if (g.nearest && vkDestroySampler) vkDestroySampler(g.device, g.nearest, nullptr);
         if (g.linear && vkDestroySampler) vkDestroySampler(g.device, g.linear, nullptr);
         if (g.acquired && vkDestroySemaphore) vkDestroySemaphore(g.device, g.acquired, nullptr);
@@ -1599,6 +1736,14 @@ void shutdown() {
     g = State{};
     g_shownId = 0, g_shownAtUs = 0;
     g_acquires = g_acquireWaitUs = g_acquireWaitMaxUs = 0;
+    g_fenceWaitUs = g_fenceWaitMaxUs = 0;
+    g_presentWaitUs = g_presentWaitMaxUs = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_overlayMutex);
+        g_overlayImageInit = false;
+        g_overlayPrevRect = {};
+        g_overlayDirtyRect = {0, 0, static_cast<int>(kUiW), static_cast<int>(kUiH)};
+    }
 }
 
 bool ready() { return g.ready; }
@@ -1733,10 +1878,16 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     recordOverlay(overlay);
     // Fused single-pass NV12/NV21 -> swapchain downscale (e.g. 720p -> 480p on compact handhelds):
     // skips intermediate FP16 g.rgb write/read (~884 MB/s DRAM @ 720p60) and vkCmdBlitImage,
-    // preserving 16:9 letterbox, Stretch, and Zoom identically in one compute pass.
-    if (!overlay && !g_legacy8 && g_upscaler != 1 && !g_restore && g_deband == 0 && g_sharpness == 0 &&
+    // preserving 16:9 letterbox, Stretch, Zoom, and overlay compositing identically in one compute pass.
+    if (!g_legacy8 && g_upscaler != 1 && !g_restore && g_deband == 0 && g_sharpness == 0 &&
         g.luma.w >= g.boxW && g.luma.h >= g.boxH && g.boxW > 0 && g.boxH > 0 &&
         g.nv12Direct.pipeline && g.nv12DirectSets[g.frameIndex]) {
+        static bool loggedDirect = false;
+        if (!loggedDirect) {
+            loggedDirect = true;
+            XC_LOGI("gpu: fused nv12Direct active (%ux%u -> %ux%u, overlay=%d)",
+                    g.luma.w, g.luma.h, g.boxW, g.boxH, overlay ? 1 : 0);
+        }
         const float fw = static_cast<float>(g.luma.w);
         const float fh = static_cast<float>(g.luma.h);
         float sx0 = 0.0f, sy0 = 0.0f, sw = fw, sh = fh;
@@ -1756,9 +1907,10 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
             float sx0, sy0, sw, sh;
             uint32_t swapUV;
             float dither;
+            float overlayOpacity;
         } directPc{g_viewport.x, g_viewport.y, static_cast<int32_t>(g_viewport.w), static_cast<int32_t>(g_viewport.h),
-                   sx0, sy0, sw, sh, isNv21 ? 1u : 0u, 1.0f};
-        memoryBarrier();  // make plane copies visible to compute sampled reads
+                   sx0, sy0, sw, sh, isNv21 ? 1u : 0u, 1.0f, overlay ? 1.0f : 0.0f};
+        memoryBarrier();  // make plane/overlay copies visible to compute sampled reads
         barrier(g.images[g.frameIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.nv12Direct.pipeline);
         vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.nv12Direct.layout, 0, 1,
@@ -1846,7 +1998,11 @@ void present() {
     present.swapchainCount = 1;
     present.pSwapchains = &g.swapchain;
     present.pImageIndices = &g.frameIndex;
+    const uint64_t p0 = platform::nowUs();
     r = vkQueuePresentKHR(g.queue, &present);
+    const uint64_t pWaited = platform::nowUs() - p0;
+    g_presentWaitUs += pWaited;
+    g_presentWaitMaxUs = std::max(g_presentWaitMaxUs, pWaited);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         g.needSwapchain = true;
     } else if (r == VK_SUBOPTIMAL_KHR) {
@@ -1883,17 +2039,42 @@ void setOverlay(const uint32_t* pixels, int x, int y, int w, int h, uint8_t opac
     if (!show && !g_overlayShown && !g_overlayRefreshAlways) return;
     g_overlayShown = show;
     if (!g_overlayShown) {
-        std::fill(g_overlayPixels.begin(), g_overlayPixels.end(), 0u);
+        if (!g_overlayPrevRect.empty()) {
+            const size_t rowBytes = static_cast<size_t>(g_overlayPrevRect.w) * sizeof(uint32_t);
+            for (int row = 0; row < g_overlayPrevRect.h; ++row) {
+                uint32_t* dst = g_overlayPixels.data() + static_cast<size_t>(g_overlayPrevRect.y + row) * kUiW +
+                                g_overlayPrevRect.x;
+                std::memset(dst, 0, rowBytes);
+            }
+            g_overlayDirtyRect = unionOverlayRect(g_overlayDirtyRect, g_overlayPrevRect);
+            g_overlayPrevRect = {};
+        } else {
+            g_overlayDirtyRect = {0, 0, static_cast<int>(kUiW), static_cast<int>(kUiH)};
+            std::fill(g_overlayPixels.begin(), g_overlayPixels.end(), 0u);
+        }
         g_overlayDirty = true;
         return;
     }
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(static_cast<int>(kUiW), x + w);
+    const int y1 = std::min(static_cast<int>(kUiH), y + h);
+    const OverlayRect nextRect = (x1 > x0 && y1 > y0) ? OverlayRect{x0, y0, x1 - x0, y1 - y0} : OverlayRect{};
     if (x == 0 && y == 0 && w == static_cast<int>(kUiW) && h == static_cast<int>(kUiH) && opacity == 255) {
         // Fast path: fullscreen 1:1 RGBA overlay at full opacity (e.g. touch controls).
         // Direct memcpy bypasses 8.3 MB redundant zeroing and 2M arithmetic loop iterations.
         std::memcpy(g_overlayPixels.data(), pixels, kUiW * kUiH * sizeof(uint32_t));
+        g_overlayDirtyRect = nextRect;
     } else {
-        std::fill(g_overlayPixels.begin(), g_overlayPixels.end(), 0u);
-        // Alpha carries the opacity (times the pixel's own): RCAS mixes by it.
+        if (!g_overlayPrevRect.empty()) {
+            const size_t rowBytes = static_cast<size_t>(g_overlayPrevRect.w) * sizeof(uint32_t);
+            for (int row = 0; row < g_overlayPrevRect.h; ++row) {
+                uint32_t* dst = g_overlayPixels.data() + static_cast<size_t>(g_overlayPrevRect.y + row) * kUiW +
+                                g_overlayPrevRect.x;
+                std::memset(dst, 0, rowBytes);
+            }
+        }
+        // Alpha carries the opacity (times the pixel's own): RCAS / nv12Direct mix by it.
         for (int row = 0; row < h; ++row) {
             int sy = y + row;
             if (sy < 0 || sy >= static_cast<int>(kUiH)) continue;
@@ -1905,7 +2086,9 @@ void setOverlay(const uint32_t* pixels, int x, int y, int w, int h, uint8_t opac
                 g_overlayPixels[static_cast<size_t>(sy) * kUiW + sx] = (p & 0x00FFFFFFu) | (alpha << 24);
             }
         }
+        g_overlayDirtyRect = unionOverlayRect(g_overlayDirtyRect, unionOverlayRect(g_overlayPrevRect, nextRect));
     }
+    g_overlayPrevRect = nextRect;
     g_overlayDirty = true;
 }
 

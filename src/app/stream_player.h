@@ -51,6 +51,42 @@ struct AudioLatency {
     void update(uint64_t now, media::AudioQueue* queue = nullptr);
 };
 
+// Drift-free presentation frame pacer for fpsLimit: tolerates single-frame
+// Wi-Fi arrival jitter (+/-25% of interval) without falsely dropping frames
+// from a native 30/60 FPS stream while still capping higher-rate sources.
+struct FpsPacer {
+    int activeLimit = 0;
+    uint64_t nextSlotUs = 0;
+
+    void reset() {
+        activeLimit = 0;
+        nextSlotUs = 0;
+    }
+
+    bool allow(uint64_t nowUs, int limit) {
+        if (limit <= 0) {
+            reset();
+            return true;
+        }
+        const uint64_t intervalUs = 1000000ull / static_cast<uint32_t>(limit);
+        const uint64_t slackUs = intervalUs / 4;
+        if (limit != activeLimit || nextSlotUs == 0) {
+            activeLimit = limit;
+            nextSlotUs = nowUs + intervalUs;
+            return true;
+        }
+        if (nowUs + slackUs < nextSlotUs) {
+            return false;
+        }
+        uint64_t next = nextSlotUs + intervalUs;
+        if (next < nowUs || next > nowUs + intervalUs + slackUs) {
+            next = nowUs + intervalUs;
+        }
+        nextSlotUs = next;
+        return true;
+    }
+};
+
 class StreamPlayer {
 public:
     explicit StreamPlayer(stream::IStreamSignaling& signaling);

@@ -53,6 +53,42 @@ void forEachControlEvent(const uint8_t* data, size_t len,
                          const std::function<void(const Vibration&)>& rumble,
                          const std::function<void(uint16_t, uint32_t)>& sessionCommand);
 
+class GfnGamepadBurstLimiter {
+public:
+    static constexpr uint64_t kAnalogMinIntervalMs = 16;
+    static constexpr uint64_t kEdgeReinforceMs = 20;
+    static constexpr uint64_t kActiveKeepaliveMs = 50;
+    static constexpr uint64_t kIdleKeepaliveMs = 200;
+
+    enum class Decision { Skip, Throttle, Send, SendEdge, SendReinforce, SendKeepalive };
+
+    void reset();
+    Decision evaluate(int slot, const GamepadFrame& frame, uint64_t nowMs);
+
+private:
+    struct WireState {
+        uint16_t buttons = 0;
+        uint8_t lTrig = 0, rTrig = 0;
+        int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+        bool operator==(const WireState& o) const {
+            return buttons == o.buttons && lTrig == o.lTrig && rTrig == o.rTrig &&
+                   lx == o.lx && ly == o.ly && rx == o.rx && ry == o.ry;
+        }
+        bool operator!=(const WireState& o) const { return !(*this == o); }
+        bool isNeutral() const {
+            return buttons == 0 && lTrig == 0 && rTrig == 0 && lx == 0 && ly == 0 && rx == 0 && ry == 0;
+        }
+    };
+    struct Slot {
+        bool initialized = false;
+        WireState lastSent{};
+        uint64_t lastSentMs = 0;
+        uint64_t reinforceAtMs = 0;
+    };
+    Slot slots_[4]{};
+    static WireState quantize(const GamepadFrame& f);
+};
+
 class GfnInputEncoder {
 public:
     GfnInputEncoder() = default;
@@ -60,6 +96,7 @@ public:
     void reset();
     bool acceptHandshake(const uint8_t* data, size_t len);
     uint16_t protocolVersion() const { return protocol_; }
+    uint16_t padSequence(int slot) const { return (slot >= 0 && slot < 4) ? padSequence_[slot] : 0u; }
 
     void setGamepadConnected(int index, bool connected);
     uint16_t connectedMask() const { return connectedMask_; }
