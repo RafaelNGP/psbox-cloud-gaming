@@ -72,7 +72,7 @@ namespace {
     X(CreateSemaphore) X(DestroySemaphore) X(CreateFence) X(DestroyFence) X(WaitForFences) X(ResetFences)    \
     X(CreateCommandPool) X(DestroyCommandPool) X(AllocateCommandBuffers)                                     \
     X(BeginCommandBuffer) X(EndCommandBuffer) X(ResetCommandBuffer) X(QueueSubmit)                           \
-    X(CmdPipelineBarrier2) X(CmdClearColorImage)                                                             \
+    X(CmdPipelineBarrier) X(CmdPipelineBarrier2) X(CmdClearColorImage)                                        \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory) X(CreateImage)       \
     X(DestroyImage) X(GetImageMemoryRequirements) X(BindImageMemory) X(AllocateMemory) X(FreeMemory)         \
     X(MapMemory) X(CreateImageView) X(DestroyImageView) X(CreateSampler) X(DestroySampler)                   \
@@ -156,6 +156,7 @@ struct State {
     bool fencePending = false;
     bool presentId = false, presentWait = false;
     bool fifoLatestReady = false;
+    bool sync2 = false;
     uint64_t presented = 0;  // the last present id
 
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
@@ -357,9 +358,16 @@ bool createInstance() {
             return false;
         }
     }
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    auto enumerateInstanceVersion =
+        reinterpret_cast<PFN_vkEnumerateInstanceVersion>(g.getProc(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
+    if (enumerateInstanceVersion && enumerateInstanceVersion(&loaderVersion) != VK_SUCCESS) {
+        loaderVersion = VK_API_VERSION_1_0;
+    }
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "PSBox Cloud Gaming";
-    app.apiVersion = VK_API_VERSION_1_3;
+    app.apiVersion = std::min(std::max(loaderVersion, static_cast<uint32_t>(VK_API_VERSION_1_0)),
+                              static_cast<uint32_t>(VK_API_VERSION_1_3));
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
     info.enabledExtensionCount = extCount;
@@ -391,7 +399,6 @@ bool createDevice() {
         VkPhysicalDevice dev = devs[d];
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(dev, &props);
-        if (props.apiVersion < VK_API_VERSION_1_3) continue;
         if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
         VkPhysicalDeviceFeatures supported{};
         vkGetPhysicalDeviceFeatures(dev, &supported);
@@ -433,7 +440,7 @@ bool createDevice() {
         }
     }
     if (!g.physical || bestFamily == UINT32_MAX) {
-        XC_LOGE("gpu: no Vulkan 1.3 graphics+compute device with storage image writes");
+        XC_LOGE("gpu: no Vulkan graphics+compute device with storage image writes");
         return false;
     }
     g.family = bestFamily;
@@ -501,7 +508,8 @@ bool createDevice() {
     PresentModeFifoLatestReadyFeatures fifoLatestReadyFeature{
         kStructureTypePresentModeFifoLatestReadyFeatures, nullptr, VK_TRUE};
     const char* fifoExtSelected = fifoLatestReadyExtName;
-    auto tryCreateDevice = [&](bool withPresentWait, bool withFifoLatestReady) -> VkResult {
+    g.sync2 = (props.apiVersion >= VK_API_VERSION_1_3);
+    auto tryCreateDevice = [&](bool withSync2, bool withPresentWait, bool withFifoLatestReady) -> VkResult {
         const char* devExt[4]{};
         uint32_t extCount = 0;
         devExt[extCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -518,9 +526,13 @@ bool createDevice() {
             presentWaitFeature.pNext = &presentIdFeature;
             pNext = &presentWaitFeature;
         }
-        v13.pNext = pNext;
         VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-        info.pNext = &v13;
+        if (withSync2) {
+            v13.pNext = pNext;
+            info.pNext = &v13;
+        } else {
+            info.pNext = pNext;
+        }
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = &queue;
         info.enabledExtensionCount = extCount;
@@ -528,23 +540,33 @@ bool createDevice() {
         info.pEnabledFeatures = &features;
         return vkCreateDevice(g.physical, &info, nullptr, &g.device);
     };
-    r = tryCreateDevice(g.presentWait, g.fifoLatestReady);
+    r = tryCreateDevice(g.sync2, g.presentWait, g.fifoLatestReady);
     if (r != VK_SUCCESS && g.fifoLatestReady) {
         g.fifoLatestReady = false;
-        r = tryCreateDevice(g.presentWait, false);
+        r = tryCreateDevice(g.sync2, g.presentWait, false);
     }
     if (r != VK_SUCCESS && g.presentWait) {
         g.presentWait = false;
-        r = tryCreateDevice(false, false);
+        r = tryCreateDevice(g.sync2, false, false);
+    }
+    if (r != VK_SUCCESS && g.sync2) {
+        g.sync2 = false;
+        r = tryCreateDevice(false, false, false);
     }
     if (r != VK_SUCCESS) return fail("vkCreateDevice", r);
 #define XC_VK_LOAD_DEVICE(name) vk##name = reinterpret_cast<PFN_vk##name>(vkGetDeviceProcAddr(g.device, "vk" #name));
     XC_VK_DEVICE(XC_VK_LOAD_DEVICE)
+    g.sync2 = g.sync2 && (vkCmdPipelineBarrier2 != nullptr);
+    if (!g.sync2 && !vkCmdPipelineBarrier) {
+        XC_LOGE("gpu: neither vkCmdPipelineBarrier2 nor vkCmdPipelineBarrier available");
+        return false;
+    }
     vkGetDeviceQueue(g.device, g.family, 0, &g.queue);
     if (g.presentWait) {
         vkWaitForPresentKHR = reinterpret_cast<PFN_vkWaitForPresentKHR>(vkGetDeviceProcAddr(g.device, "vkWaitForPresentKHR"));
         g.presentWait = vkWaitForPresentKHR != nullptr;
     }
+    XC_LOGI("gpu: synchronization2 %s", g.sync2 ? "on (Vulkan 1.3)" : "off (Vulkan 1.0 barrier fallback)");
     XC_LOGI("gpu: present wait %s%s", g.presentWait ? "on" : "off",
             g.presentWait && g_noPresentWait ? " (measuring only)" : "");
     return true;
@@ -1323,35 +1345,56 @@ void ensureAnime4kImages(uint32_t w, uint32_t h, bool needRestore, bool needA4k)
 
 // Every image stays in GENERAL; the barriers only order the work across compute, copy and blit.
 void barrier(VkImage image, VkImageLayout from, VkImageLayout to) {
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
-    b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
-    b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+    if (g.sync2 && vkCmdPipelineBarrier2) {
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
+        b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(g.cmd, &dep);
+        return;
+    }
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     b.oldLayout = from;
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = image;
     b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(g.cmd, &dep);
+    const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    vkCmdPipelineBarrier(g.cmd, stages, stages, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
 // Everything before (copies, dispatches) done and visible to what follows.
 void memoryBarrier() {
-    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
-    b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
-    b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.memoryBarrierCount = 1;
-    dep.pMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(g.cmd, &dep);
+    if (g.sync2 && vkCmdPipelineBarrier2) {
+        VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
+        b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(g.cmd, &dep);
+        return;
+    }
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    vkCmdPipelineBarrier(g.cmd, stages, stages, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
 void copyToImage(const Buffer& src, size_t offset, uint32_t rowTexels, const Image& dst) {
