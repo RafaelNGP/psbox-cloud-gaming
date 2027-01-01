@@ -87,6 +87,51 @@ struct FpsPacer {
     }
 };
 
+// Tracks the incoming audio RTP timestamp timeline per WebRTC session epoch.
+// Prevents permanent mute after silent WebRTC reconnects (resolution upshift)
+// or server-side RTP timestamp jumps/wraps.
+struct AudioRtpTimeline {
+    enum class Action { Play, Skip, Resync };
+
+    uint64_t epoch = 0;
+    bool haveLast = false;
+    uint32_t lastTs = 0;
+    int consecutiveBackward = 0;
+
+    void reset() {
+        epoch = 0;
+        haveLast = false;
+        lastTs = 0;
+        consecutiveBackward = 0;
+    }
+
+    Action observe(uint64_t pktEpoch, uint32_t rtpTs, uint32_t frameSamples, int32_t* outDiff = nullptr) {
+        if (outDiff) *outDiff = 0;
+        if (!haveLast || pktEpoch != epoch) {
+            const bool changed = haveLast && pktEpoch != epoch;
+            epoch = pktEpoch;
+            haveLast = true;
+            lastTs = rtpTs;
+            consecutiveBackward = 0;
+            return changed ? Action::Resync : Action::Play;
+        }
+        const int32_t diff = static_cast<int32_t>(rtpTs - lastTs);
+        if (outDiff) *outDiff = diff;
+        if (diff <= 0) {
+            const int32_t backwardJumpLimit = -static_cast<int32_t>(std::max<uint32_t>(frameSamples, 480u) * 50u);
+            if (diff < backwardJumpLimit || ++consecutiveBackward >= 5) {
+                lastTs = rtpTs;
+                consecutiveBackward = 0;
+                return Action::Resync;
+            }
+            return Action::Skip;
+        }
+        consecutiveBackward = 0;
+        lastTs = rtpTs;
+        return Action::Play;
+    }
+};
+
 class StreamPlayer {
 public:
     explicit StreamPlayer(stream::IStreamSignaling& signaling);

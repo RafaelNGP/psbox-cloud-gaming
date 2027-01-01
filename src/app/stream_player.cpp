@@ -201,6 +201,12 @@ struct StreamPlayer::Impl {
                 end(reason, cause);
             }
         };
+        if (auto prevAudio = cb.audio) {
+            cb.audio = [this, epoch, prevAudio = std::move(prevAudio)](const uint8_t* d, size_t n, uint32_t ts) {
+                if (epoch != sessionEpoch.load(std::memory_order_acquire)) return;
+                prevAudio(d, n, ts);
+            };
+        }
         return cb;
     }
     stream::StreamOptions options;
@@ -272,6 +278,7 @@ struct StreamPlayer::Impl {
     struct QueuedAudioPacket {
         std::vector<uint8_t> data;
         uint32_t rtpTimestamp = 0;
+        uint64_t sessionEpoch = 0;
     };
     std::mutex audioMutex_;
     std::deque<QueuedAudioPacket> audioPackets_;
@@ -608,8 +615,7 @@ struct StreamPlayer::Impl {
         media::audioQueue().setRefill(static_cast<size_t>(audioLatency.targetMs) * 48);
         QueuedAudioPacket packet;
         bool first = true;
-        bool haveLastRtpTimestamp = false;
-        uint32_t lastRtpTimestamp = 0;
+        AudioRtpTimeline rtpTimeline;
         uint64_t concealedPackets = 0;
         uint32_t opusFrameSamples = 960;  // 20 ms at 48 kHz; updated from decoded packets
         while (running) {
@@ -623,15 +629,17 @@ struct StreamPlayer::Impl {
                 // When an RTP timestamp gap appears, if the audio queue has comfortable headroom
                 // (>= 40 ms), wait briefly (up to 12 ms) to allow network jitter or reordering to
                 // deliver the missing packet before assuming it lost and synthesizing PLC.
-                if (haveLastRtpTimestamp && !audioPackets_.empty()) {
-                    int32_t frontDiff = static_cast<int32_t>(audioPackets_.front().rtpTimestamp - lastRtpTimestamp);
+                if (rtpTimeline.haveLast && !audioPackets_.empty() &&
+                    audioPackets_.front().sessionEpoch == rtpTimeline.epoch) {
+                    int32_t frontDiff = static_cast<int32_t>(audioPackets_.front().rtpTimestamp - rtpTimeline.lastTs);
                     if (frontDiff > static_cast<int32_t>(opusFrameSamples) &&
                         frontDiff <= static_cast<int32_t>(opusFrameSamples * 5)) {
                         size_t queued = media::audioQueue().queuedFrames();
                         if (queued >= opusFrameSamples * 2) {
                             audioCv.wait_for(lock, std::chrono::milliseconds(12), [&] {
                                 if (!running || audioPackets_.empty()) return true;
-                                int32_t d = static_cast<int32_t>(audioPackets_.front().rtpTimestamp - lastRtpTimestamp);
+                                if (audioPackets_.front().sessionEpoch != rtpTimeline.epoch) return true;
+                                int32_t d = static_cast<int32_t>(audioPackets_.front().rtpTimestamp - rtpTimeline.lastTs);
                                 return d <= static_cast<int32_t>(opusFrameSamples);
                             });
                             if (!running) break;
@@ -654,38 +662,42 @@ struct StreamPlayer::Impl {
                     XC_LOGI("audio A/B: %s", aware ? "audio-new (holds ignored)" : "audio-old (holds counted)");
                 }
             }
-            if (haveLastRtpTimestamp) {
-                int32_t diff = static_cast<int32_t>(packet.rtpTimestamp - lastRtpTimestamp);
-                if (diff <= 0) {
-                    // Late or duplicate packet: skip to preserve timeline and prevent timestamp drift
-                    continue;
-                }
+            int32_t diff = 0;
+            const auto act = rtpTimeline.observe(packet.sessionEpoch, packet.rtpTimestamp, opusFrameSamples, &diff);
+            if (act == AudioRtpTimeline::Action::Skip) {
+                // Late or duplicate packet: skip to preserve timeline and prevent timestamp drift
+                continue;
+            }
+            if (act == AudioRtpTimeline::Action::Resync) {
+                XC_LOGI("audio: RTP timeline resynced (epoch=%llu ts=%u diff=%d)",
+                        static_cast<unsigned long long>(packet.sessionEpoch), packet.rtpTimestamp, diff);
+                audioDecoder.resetPlc();
+                audioLatency.reset();
+                audioPacketMs_.store(audioLatency.packetMs, std::memory_order_relaxed);
+                media::audioQueue().setRefill(static_cast<size_t>(audioLatency.targetMs) * 48);
+            } else if (remainingPackets == 0 && diff > static_cast<int32_t>(opusFrameSamples) &&
+                       diff <= static_cast<int32_t>(opusFrameSamples * 10)) {
                 // Detect packet loss from RTP timestamp gap.
                 // Only synthesize PLC if we do not already have pending real packets in the backlog
                 // and the hardware output queue is running low (< 60 ms / 3 packets).
-                if (remainingPackets == 0 && diff > static_cast<int32_t>(opusFrameSamples) &&
-                    diff <= static_cast<int32_t>(opusFrameSamples * 10)) {
-                    uint32_t lostCount = (static_cast<uint32_t>(diff) + opusFrameSamples / 2) / opusFrameSamples - 1;
-                    size_t queued = media::audioQueue().queuedFrames();
-                    const size_t targetHeadroom = std::max<size_t>(2880, static_cast<size_t>(opusFrameSamples) * 3);
-                    size_t maxPlcCanFit = (targetHeadroom > queued + opusFrameSamples)
-                                              ? (targetHeadroom - queued - opusFrameSamples) / opusFrameSamples
-                                              : 0;
-                    uint32_t plcToPush = std::min<uint32_t>({lostCount, static_cast<uint32_t>(maxPlcCanFit), 2u});
-                    for (uint32_t i = 0; i < plcToPush; ++i) {
-                        pcm.clear();
-                        audioDecoder.conceal(pcm, opusFrameSamples);
-                        if (!pcm.empty()) media::audioPush(pcm.data(), pcm.size() / 2);
-                        ++concealedPackets;
-                    }
-                    if (plcToPush > 0 && (concealedPackets <= 5 || concealedPackets % 50 == 0)) {
-                        XC_LOGI("audio plc: concealed %u/%u lost packet(s) (%llu total concealed)",
-                                plcToPush, lostCount, static_cast<unsigned long long>(concealedPackets));
-                    }
+                uint32_t lostCount = (static_cast<uint32_t>(diff) + opusFrameSamples / 2) / opusFrameSamples - 1;
+                size_t queued = media::audioQueue().queuedFrames();
+                const size_t targetHeadroom = std::max<size_t>(2880, static_cast<size_t>(opusFrameSamples) * 3);
+                size_t maxPlcCanFit = (targetHeadroom > queued + opusFrameSamples)
+                                          ? (targetHeadroom - queued - opusFrameSamples) / opusFrameSamples
+                                          : 0;
+                uint32_t plcToPush = std::min<uint32_t>({lostCount, static_cast<uint32_t>(maxPlcCanFit), 2u});
+                for (uint32_t i = 0; i < plcToPush; ++i) {
+                    pcm.clear();
+                    audioDecoder.conceal(pcm, opusFrameSamples);
+                    if (!pcm.empty()) media::audioPush(pcm.data(), pcm.size() / 2);
+                    ++concealedPackets;
+                }
+                if (plcToPush > 0 && (concealedPackets <= 5 || concealedPackets % 50 == 0)) {
+                    XC_LOGI("audio plc: concealed %u/%u lost packet(s) (%llu total concealed)",
+                            plcToPush, lostCount, static_cast<unsigned long long>(concealedPackets));
                 }
             }
-            haveLastRtpTimestamp = true;
-            lastRtpTimestamp = packet.rtpTimestamp;
 
             pcm.clear();
             bool decoded = audioDecoder.decode(packet.data.data(), packet.data.size(), pcm);
@@ -1412,6 +1424,7 @@ struct StreamPlayer::Impl {
             }
         };
         cb.audio = [this](const uint8_t* d, size_t n, uint32_t rtpTimestamp) {
+            const uint64_t pktEpoch = sessionEpoch.load(std::memory_order_acquire);
             shareLoftAudio(d, n, rtpTimestamp);
             if (++audioPackets == 1) XC_LOGI("first audio packet: %zu bytes (timestamp %u)", n, rtpTimestamp);
             std::lock_guard<std::mutex> lock(audioMutex_);
@@ -1425,11 +1438,12 @@ struct StreamPlayer::Impl {
                 auto it = audioPackets_.end();
                 while (it != audioPackets_.begin()) {
                     auto prev = it - 1;
+                    if (prev->sessionEpoch != pktEpoch) break;
                     int32_t diff = static_cast<int32_t>(rtpTimestamp - prev->rtpTimestamp);
                     if (diff >= 0) break;
                     it = prev;
                 }
-                audioPackets_.insert(it, {std::vector<uint8_t>(d, d + n), rtpTimestamp});
+                audioPackets_.insert(it, {std::vector<uint8_t>(d, d + n), rtpTimestamp, pktEpoch});
             }
             audioCv.notify_one();
         };
