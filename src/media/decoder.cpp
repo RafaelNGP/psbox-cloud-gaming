@@ -792,6 +792,10 @@ bool VideoDecoder::init(int threads, bool preferHw, VideoCodec codec) {
     consecutiveHwErrors_ = 0;
     consecutiveFfmpegHwErrors_ = 0;
     consecutivePending_ = 0;
+    needsKeyframe_ = true;
+    profileLogged_ = false;
+    sawInitialKeyframe_ = false;
+    failuresLogged_ = 0;
     lastQp_ = -1;
     qpSampleCounter_ = 0;
     h264Parser_.reset();
@@ -962,9 +966,60 @@ bool VideoDecoder::fallbackFfmpegHwToSoftware() {
     return true;
 }
 
+bool VideoDecoder::classifyAnnexBAccessUnit(VideoCodec codec, const uint8_t* data, size_t len,
+                                            bool& hasParamSet, bool& hasIdr) {
+    hasParamSet = false;
+    hasIdr = false;
+    if (!data || len < 4) return false;
+    bool foundAny = false;
+    size_t i = 0;
+    while (i + 3 < len) {
+        size_t scLen = 0;
+        if (data[i] == 0 && data[i + 1] == 0) {
+            if (data[i + 2] == 1) {
+                scLen = 3;
+            } else if (i + 4 < len && data[i + 2] == 0 && data[i + 3] == 1) {
+                scLen = 4;
+            }
+        }
+        if (scLen == 0) {
+            ++i;
+            continue;
+        }
+        const size_t nalPos = i + scLen;
+        if (nalPos >= len) break;
+        const uint8_t nal = data[nalPos];
+        foundAny = true;
+        if (codec == VideoCodec::H264) {
+            const uint8_t t = nal & 0x1F;
+            if (t == 7 || t == 8) hasParamSet = true;
+            if (t == 5) hasIdr = true;
+        } else {
+            const uint8_t t = (nal >> 1) & 0x3F;
+            if (t == 32 || t == 33 || t == 34) hasParamSet = true;
+            if (t == 19 || t == 20 || t == 21) hasIdr = true;
+        }
+        i = nalPos + 1;
+    }
+    return foundAny;
+}
+
 bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_t tag) {
     pending_ = false;
     if (!data || len == 0) return false;
+
+    bool hasParamSet = false;
+    bool hasIdr = false;
+    const bool hasAnnexB = classifyAnnexBAccessUnit(codec_, data, len, hasParamSet, hasIdr);
+    if (hasIdr) sawInitialKeyframe_ = true;
+    // Wait for initial SPS/PPS or IDR before feeding a hardware decoder when
+    // joining a mid-GOP stream (e.g. resumed GFN session), avoiding input pool
+    // saturation and premature CPU software fallback.
+    if (isHw_ && !profileLogged_ && !sawInitialKeyframe_ && hasAnnexB && !hasParamSet) {
+        needsKeyframe_ = true;
+        pending_ = true;
+        return false;
+    }
 
     // --- Path 1: Platform Hardware Decoder (libSceVideodec2 / MediaCodec / VideoToolbox / Starfish) ---
     if (isHw_ && !hw_.ready() && !hwDeviceCtx_) {
@@ -978,9 +1033,7 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
 #endif
     }
     if (isHw_ && hw_.ready()) {
-        const bool isKey = (len >= 5) && (data[0] == 0 && data[1] == 0 &&
-            ((data[2] == 1 && ((data[3] & 0x1F) == 5 || (data[3] & 0x1F) == 7)) ||
-             (data[2] == 0 && data[3] == 1 && ((data[4] & 0x1F) == 5 || (data[4] & 0x1F) == 7))));
+        const bool isKey = hasIdr || hasParamSet;
 
         qpParseUs_ = -1;
         if (lastQp_ < 0 || isKey || !profileLogged_ || (++qpSampleCounter_ % 8 == 0)) {
@@ -1081,7 +1134,11 @@ bool VideoDecoder::decode(const uint8_t* data, size_t len, Picture& out, uint32_
         if (hp.pending) {
             if (hp.requestKeyframe) needsKeyframe_ = true;
             ++consecutivePending_;
+#if defined(__ANDROID__)
+            const int pendingLimit = profileLogged_ ? 60 : 48;
+#else
             const int pendingLimit = profileLogged_ ? 60 : 24;
+#endif
             if (consecutivePending_ <= pendingLimit) {
                 pending_ = true;
                 return false;

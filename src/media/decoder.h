@@ -115,6 +115,8 @@ public:
     bool init(int threads = 1, bool preferHw = true, VideoCodec codec = VideoCodec::H264);
     VideoCodec codec() const { return codec_; }
     static bool supportsHardwareHevc();
+    static bool classifyAnnexBAccessUnit(VideoCodec codec, const uint8_t* data, size_t len,
+                                         bool& hasParamSet, bool& hasIdr);
     // One Annex-B access unit in; true with `out` filled when a picture is
     // ready. A false return without a picture is normal at stream start.
     // `tag` travels with the access unit and comes back on its picture
@@ -165,6 +167,7 @@ private:
     bool fallbackFfmpegHwToSoftware();
     bool needsKeyframe_ = true;
     bool profileLogged_ = false;
+    bool sawInitialKeyframe_ = false;
     bool pending_ = false;
     int failuresLogged_ = 0;
     double lastQp_ = -1;

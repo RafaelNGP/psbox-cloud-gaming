@@ -392,6 +392,9 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
         ++s->consecutiveTimeouts;
         out.pending = true;
         out.error = false;
+        if (!s->hasProducedFrame && s->consecutiveTimeouts >= 6) {
+            out.requestKeyframe = true;
+        }
         return false;
     }
     s->hasProducedFrame = true;

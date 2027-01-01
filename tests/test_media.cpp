@@ -898,6 +898,56 @@ static void testHwPictureContract() {
     CHECK(display::drawNv12(y.data(), uv.data(), 1920, 1920, 1920, 1080, false, true));
 }
 
+static void testPreIdrHwKeyframeGate() {
+    using namespace xc::media;
+
+    bool hasParamSet = false;
+    bool hasIdr = false;
+
+    const uint8_t h264P[] = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x01};
+    CHECK(VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::H264, h264P, sizeof h264P, hasParamSet, hasIdr));
+    CHECK(!hasParamSet && !hasIdr);
+
+    const uint8_t h264AudP[] = {0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
+                                0x00, 0x00, 0x00, 0x01, 0x41, 0x9A};
+    CHECK(VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::H264, h264AudP, sizeof h264AudP, hasParamSet, hasIdr));
+    CHECK(!hasParamSet && !hasIdr);
+
+    const uint8_t h264Key[] = {0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
+                               0x00, 0x00, 0x00, 0x01, 0x67, 0x64,
+                               0x00, 0x00, 0x00, 0x01, 0x68, 0xEE,
+                               0x00, 0x00, 0x00, 0x01, 0x65, 0x88};
+    CHECK(VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::H264, h264Key, sizeof h264Key, hasParamSet, hasIdr));
+    CHECK(hasParamSet && hasIdr);
+
+    const uint8_t h264SpsOnly[] = {0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F};
+    CHECK(VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::H264, h264SpsOnly, sizeof h264SpsOnly, hasParamSet, hasIdr));
+    CHECK(hasParamSet && !hasIdr);
+
+    const uint8_t hevcNonIdr[] = {0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xAA};
+    CHECK(VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::Hevc, hevcNonIdr, sizeof hevcNonIdr, hasParamSet, hasIdr));
+    CHECK(!hasParamSet && !hasIdr);
+
+    const uint8_t hevcKey[] = {0x00, 0x00, 0x00, 0x01, 0x40, 0x01,
+                               0x00, 0x00, 0x00, 0x01, 0x26, 0x01};
+    CHECK(VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::Hevc, hevcKey, sizeof hevcKey, hasParamSet, hasIdr));
+    CHECK(hasParamSet && hasIdr);
+
+    const uint8_t garbage[] = {0xAA, 0xBB, 0xCC, 0xDD};
+    CHECK(!VideoDecoder::classifyAnnexBAccessUnit(VideoCodec::H264, garbage, sizeof garbage, hasParamSet, hasIdr));
+
+    VideoDecoder dec;
+    CHECK(dec.init(1, false, VideoCodec::H264));
+    dec.setHardware(true);
+    Picture pic;
+    for (int i = 0; i < 40; ++i) {
+        CHECK(!dec.decode(h264P, sizeof h264P, pic, static_cast<uint32_t>(i)));
+        CHECK(dec.pending());
+        CHECK(dec.needsKeyframe());
+        CHECK(dec.isHardware());
+    }
+}
+
 static void testAudioOutputPortController() {
     using namespace xc::media;
 
@@ -2053,6 +2103,7 @@ void runMediaTests() {
     testPs4VideoPipelineAndSse2Converter();
     testAndroidLifecycleAndMedia();
     testHwPictureContract();
+    testPreIdrHwKeyframeGate();
     testAudioOutputPortController();
     testBurstDecodeAndAudioCutAheadStress();
     testPs4HwDecoderPolicy();
