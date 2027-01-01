@@ -42,6 +42,33 @@ inline void drawLock(Canvas& c, int cx, int cy) {
 
 constexpr int kW = 1920, kH = 1080;
 constexpr int kMargin = 96;
+
+// Visible logical bounds of the active display aspect ratio.
+// Compact 4:3 handhelds center-crop the 1920x1080 canvas horizontally to [240..1680].
+struct ViewportBounds {
+    int left = 0;
+    int right = kW;
+    int marginX = kMargin;
+    int contentLeft() const { return left + marginX; }
+    int contentRight() const { return right - marginX; }
+    int contentW() const { return std::max(1, contentRight() - contentLeft()); }
+    int centerX() const { return (left + right) / 2; }
+};
+
+inline ViewportBounds uiViewportBounds(bool compact43, int wideMargin = kMargin, int compactMargin = 40) {
+    if (compact43) return {240, 1680, compactMargin};
+    return {0, kW, wideMargin};
+}
+
+inline int fitFontPx(const Font& f, std::string_view text, int startPx, int minPx, int maxW) {
+    int px = startPx;
+    while (px > minPx && f.measure(text, px) > maxW) --px;
+    return px;
+}
+
+inline int lineStepPx(const Font& f, int px, int pad = 8) {
+    return std::max(f.scaledPx(px) + pad, f.lineHeight(px) + std::max(2, pad / 2));
+}
 constexpr int kCard = 240;
 constexpr int kCardGap = 24;
 constexpr int kCardPitch = kCard + kCardGap;

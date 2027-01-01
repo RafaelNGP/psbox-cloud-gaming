@@ -1689,7 +1689,11 @@ void AppUi::drawSettings(Canvas& c) {
 
 Rect AppUi::drawModal(Canvas& c, int w, int h, const std::string& title, int yOffset) {
     c.fillRect({0, 0, kW, kH}, rgba(0, 0, 0, 160));
-    Rect panel{(kW - w) / 2, (kH - h) / 2 + yOffset, w, h};
+    const ViewportBounds vp = uiViewportBounds(compact43_, 40, 40);
+    w = std::min(w, vp.contentW());
+    h = std::min(h, kH - 120);
+    const int py = std::clamp((kH - h) / 2 + yOffset, 24, std::max(24, kH - 96 - h));
+    Rect panel{vp.centerX() - w / 2, py, w, h};
     c.fillRect({panel.x + 8, panel.y + 12, panel.w, panel.h}, rgba(0, 0, 0, 120), 26);  // shadow
     c.fillRect(panel, kPanel, 24);
     c.strokeRect(panel, rgba(255, 255, 255, 50), 2, 24);

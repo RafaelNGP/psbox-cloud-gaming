@@ -631,7 +631,7 @@ void AppUi::drawHints(Canvas& c, const std::vector<std::pair<int, const char*>>&
     // Right-aligned PlayStation button glyphs with labels.
     int kPx = 22, kGap = 36;
     constexpr int kR = 14;
-    if (hints.size() >= 4) {
+    if (!hints.empty()) {
         auto totalHintsW = [&](int px, int gap) {
             int total = 0;
             for (const auto& h : hints) {
@@ -763,11 +763,16 @@ void AppUi::drawToast(Canvas& c, uint64_t nowMs) {
         toastUntil_ = 0;
         return;
     }
-    int w = fonts_.semibold.measure(toast_, 24) + 64;
-    Rect r{(kW - w) / 2, kH - 150, w, 56};
-    c.fillRect(r, rgba(40, 40, 40, 235), 28);
-    int ty = fonts_.semibold.centeredY(r.y, r.h, 24);
-    fonts_.semibold.draw(c, toast_, r.x + 32, ty, 24, kWhite);
+    const int maxToastW = compact43_ ? 1340 : 1720;
+    const int px = fitFontPx(fonts_.semibold, toast_, 24, 15, maxToastW - 64);
+    const std::string text = fonts_.semibold.fit(toast_, px, maxToastW - 64);
+    const int w = std::min(maxToastW, fonts_.semibold.measure(text, px) + 64);
+    const int h = std::max(56, fonts_.semibold.scaledPx(px) + 26);
+    const ViewportBounds vp = uiViewportBounds(compact43_, 96, 40);
+    Rect r{vp.centerX() - w / 2, kH - 96 - h, w, h};
+    c.fillRect(r, rgba(40, 40, 40, 235), h / 2);
+    int ty = fonts_.semibold.centeredY(r.y, r.h, px);
+    fonts_.semibold.draw(c, text, r.x + (r.w - fonts_.semibold.measure(text, px)) / 2, ty, px, kWhite);
 }
 
 bool AppUi::drawHero(Canvas& c, uint64_t nowMs, const std::string& url, bool details) {
@@ -808,10 +813,21 @@ bool AppUi::drawHero(Canvas& c, uint64_t nowMs, const std::string& url, bool det
 
 void AppUi::drawSplash(Canvas& c, uint64_t nowMs) {
     drawBackground(c);
-    drawLogo(c, kW / 2.0f, 400, 64);
-    drawCentered(c, fonts_.bold, tr(Str::AppName), 500, 52, kWhite);
-    drawCentered(c, fonts_.regular, status_, 590, 28, kGray);
-    drawSpinner(c, kW / 2.0f, 720, 26, nowMs);
+    const ViewportBounds vp = uiViewportBounds(compact43_, 120, 60);
+    const int maxW = vp.contentW();
+    drawLogo(c, static_cast<float>(vp.centerX()), 380, 64);
+    const std::string appTitle = tr(Str::AppName);
+    const int titlePx = fitFontPx(fonts_.bold, appTitle, compact43_ ? 46 : 52, 28, maxW);
+    drawCentered(c, fonts_.bold, appTitle, 480, titlePx, kWhite);
+    int statusY = 480 + lineStepPx(fonts_.bold, titlePx, 28);
+    const int statusPx = compact43_ ? 24 : 28;
+    const auto statusLines = fonts_.regular.wrap(status_, statusPx, maxW, 3);
+    const int statusStep = lineStepPx(fonts_.regular, statusPx, 8);
+    for (const auto& line : statusLines) {
+        drawCentered(c, fonts_.regular, line, statusY, statusPx, kGray);
+        statusY += statusStep;
+    }
+    drawSpinner(c, static_cast<float>(vp.centerX()), static_cast<float>(std::clamp(statusY + 56, 700, kH - 120)), 26, nowMs);
 }
 
 void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
@@ -820,54 +836,101 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
     signInCodeRect_ = {};
 
     const bool isGfn = (signInProvider_ == provider::ProviderKind::GeForceNow);
-    const int left = compact43_ ? 280 : 180;
-    const int panelW = compact43_ ? 700 : 860;
+    const ViewportBounds vp = uiViewportBounds(compact43_, 180, 110);
+    const int left = vp.contentLeft();
+    const int colGap = compact43_ ? 56 : 80;
+    const int qrTargetPx = compact43_ ? 280 : 420;
+    const int qrColW = compact43_ ? 380 : 480;
+    const int panelW = std::max(460, vp.contentW() - colGap - qrColW);
+    const int qrColLeft = vp.contentRight() - qrColW;
+    const int qrCenterX = qrColLeft + qrColW / 2;
 
     // Unified minimalist provider header
+    const std::string hdrText = isGfn
+                                    ? (gfnProvider_.empty()
+                                           ? std::string(tr(Str::GeForceNowName))
+                                           : (std::string(tr(Str::GeForceNowName)) + " • " + gfnProviderDisplayName(gfnProvider_)))
+                                    : std::string(tr(Str::XboxCloudName));
+    const int hdrY = compact43_ ? 148 : 126;
+    const int hdrMaxW = std::max(120, panelW - 76);
+    const int hdrPx = fitFontPx(fonts_.semibold, hdrText, 30, 18, hdrMaxW);
     if (isGfn) {
-        drawGfnLogo(c, left + 26.0f, 160.0f, 26.0f);
-        const std::string gfnHdr = gfnProvider_.empty()
-                                       ? std::string(tr(Str::GeForceNowName))
-                                       : (std::string(tr(Str::GeForceNowName)) + " • " + gfnProviderDisplayName(gfnProvider_));
-        fonts_.semibold.draw(c, gfnHdr, left + 70, 144, 30, kWhite);
+        drawGfnLogo(c, left + 26.0f, static_cast<float>(hdrY + fonts_.semibold.scaledPx(hdrPx) / 2), 26.0f);
     } else {
-        drawLogo(c, left + 26.0f, 160.0f, 26.0f);
-        fonts_.semibold.draw(c, tr(Str::XboxCloudName), left + 70, 144, 30, kWhite);
+        drawLogo(c, left + 26.0f, static_cast<float>(hdrY + fonts_.semibold.scaledPx(hdrPx) / 2), 26.0f);
     }
+    fonts_.semibold.drawTruncated(c, hdrText, left + 70, hdrY, hdrPx, hdrMaxW, kWhite);
 
-    // Unified bold heading
-    fonts_.bold.draw(c, fonts_.bold.fit(tr(isGfn ? Str::GfnSignInTitle : Str::SignInTitle),
-                                        compact43_ ? 56 : 64, panelW),
-                     left, 250, compact43_ ? 56 : 64, kWhite);
+    // Fluid left column: dynamic vertical flow prevents overlaps at 130% uiScale
+    int y = std::max(200, hdrY + lineStepPx(fonts_.semibold, hdrPx, 36));
+    const std::string headingRaw = tr(isGfn ? Str::GfnSignInTitle : Str::SignInTitle);
+    const int titlePx = fitFontPx(fonts_.bold, headingRaw, compact43_ ? 50 : 62, 30, panelW);
+    const std::string heading = fonts_.bold.fit(headingRaw, titlePx, panelW);
+    fonts_.bold.draw(c, heading, left, y, titlePx, kWhite);
+    y += lineStepPx(fonts_.bold, titlePx, 24);
 
     // Step 1: clean manual URL
-    fonts_.regular.draw(c, tr(Str::SignInStep1), left, 385, 30, kGray);
+    const int stepPx = compact43_ ? 25 : 29;
+    const int stepStep = lineStepPx(fonts_.regular, stepPx, 6);
+    for (const auto& line : fonts_.regular.wrap(tr(Str::SignInStep1), stepPx, panelW, 2)) {
+        fonts_.regular.draw(c, line, left, y, stepPx, kGray);
+        y += stepStep;
+    }
+    y += 8;
+
     const auto site = isGfn ? codeUrl_.substr(0, codeUrl_.find_first_of("?#")) : codeUrl_;
     std::string shortUrl = site;
     for (const char* p : {"https://", "http://", "www."})
         if (shortUrl.rfind(p, 0) == 0) shortUrl = shortUrl.substr(std::string(p).size());
-    fonts_.semibold.drawTruncated(c, shortUrl, left, 435, compact43_ ? 34 : 38, panelW, kWhite);
+    const int urlPx = fitFontPx(fonts_.semibold, shortUrl, compact43_ ? 30 : 36, 18, panelW);
+    fonts_.semibold.drawTruncated(c, shortUrl, left, y, urlPx, panelW, kWhite);
+    y += lineStepPx(fonts_.semibold, urlPx, 24);
 
     // Step 2: dark kPanel copyable device code box
-    fonts_.regular.draw(c, tr(Str::SignInStep2), left, 520, 30, kGray);
-    const int maxCodeW = panelW - 64;
-    int codePx = compact43_ ? 74 : 86;
-    if (!code_.empty()) {
-        while (codePx > 28 && fonts_.bold.measure(code_, codePx) > maxCodeW) --codePx;
+    for (const auto& line : fonts_.regular.wrap(tr(Str::SignInStep2), stepPx, panelW, 2)) {
+        fonts_.regular.draw(c, line, left, y, stepPx, kGray);
+        y += stepStep;
     }
-    const int codeW = code_.empty() ? 0 : fonts_.bold.measure(code_, codePx);
-    const int boxW = isGfn ? std::max(400, std::min(panelW, codeW + 84))
-                           : std::max(400, std::min(panelW, static_cast<int>(code_.size()) * (compact43_ ? 72 : 82) + 64));
-    Rect codeBox{left, 576, boxW, 148};
+    y += 10;
+
+    const int boxH = compact43_ ? 124 : 144;
+    const int maxCodeW = std::max(120, panelW - 72);
+    int codePx = compact43_ ? 64 : 80;
+    int boxW = std::min(panelW, 400);
+    int cell = compact43_ ? 68 : 82;
+    const bool useCellLayout = (!isGfn && !code_.empty() && code_.size() <= 10);
+    if (!code_.empty()) {
+        if (!useCellLayout) {
+            while (codePx > 24 && (fonts_.bold.measure(code_, codePx) > maxCodeW ||
+                                   fonts_.bold.scaledPx(codePx) > boxH - 28)) {
+                --codePx;
+            }
+            const int codeW = fonts_.bold.measure(code_, codePx);
+            boxW = std::clamp(codeW + 84, std::min(panelW, 380), panelW);
+        } else {
+            const int nChars = std::max(1, static_cast<int>(code_.size()));
+            cell = std::min(compact43_ ? 68 : 82, std::max(28, (panelW - 64) / nChars));
+            auto allCharsFit = [&](int px) {
+                if (fonts_.bold.scaledPx(px) > boxH - 28) return false;
+                for (char ch : code_) {
+                    if (fonts_.bold.measure(std::string_view(&ch, 1), px) > cell - 10) return false;
+                }
+                return true;
+            };
+            while (codePx > 24 && !allCharsFit(codePx)) --codePx;
+            boxW = std::clamp(nChars * cell + 64, std::min(panelW, 380), panelW);
+        }
+    }
+    Rect codeBox{left, y, boxW, boxH};
     signInCodeRect_ = codeBox;
     c.fillRect(codeBox, kPanel, 18);
     c.strokeRect(codeBox, rgba(255, 255, 255, 34), 1, 18);
     if (!code_.empty()) {
-        if (isGfn || code_.size() > 10) {
+        if (!useCellLayout) {
+            const int codeW = fonts_.bold.measure(code_, codePx);
             fonts_.bold.draw(c, code_, codeBox.x + (codeBox.w - codeW) / 2,
                              fonts_.bold.centeredY(codeBox.y, codeBox.h, codePx), codePx, kWhite);
         } else {
-            const int cell = compact43_ ? 72 : 82;
             const int totalCellsW = static_cast<int>(code_.size()) * cell;
             int x = codeBox.x + (codeBox.w - totalCellsW) / 2;
             for (char ch : code_) {
@@ -878,31 +941,46 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
             }
         }
     }
+    y = codeBox.y + codeBox.h + 12;
 
     if ((caps_.openUrl || platform::hasTouchscreen()) && !code_.empty()) {
+        const bool showCopy =
 #if !defined(__ANDROID__)
-        fonts_.regular.draw(c, tr(Str::SignInClickToCopy), left, codeBox.y + codeBox.h + 14, 21, kDim);
+            true;
 #else
-        if (platform::hasTouchscreen()) {
-            fonts_.regular.draw(c, tr(Str::SignInClickToCopy), left, codeBox.y + codeBox.h + 14, 21, kDim);
-        }
+            platform::hasTouchscreen();
 #endif
+        if (showCopy) {
+            const char* copyTxt = tr(Str::SignInClickToCopy);
+            const int copyPx = fitFontPx(fonts_.regular, copyTxt, 20, 14, panelW);
+            fonts_.regular.drawTruncated(c, copyTxt, left, y, copyPx, panelW, kDim);
+            y += lineStepPx(fonts_.regular, copyPx, 10);
+        }
     }
 
-    // Bottom-left waiting indicator
-    drawSpinner(c, left + 18.0f, 878.0f, 14.0f, nowMs);
-    fonts_.regular.drawTruncated(c, tr(isGfn ? Str::GfnWaitingAuth : Str::SignInWaiting),
-                                 left + 48, 865, 26, panelW - 48, kDim);
+    const bool showStorageWarn = (!isGfn && !platform::dataDirWritable());
+    const char* waitStr = tr(isGfn ? Str::GfnWaitingAuth : Str::SignInWaiting);
+    const int waitMaxW = std::max(120, panelW - 48);
+    const int waitPx = fitFontPx(fonts_.regular, waitStr, 24, 16, waitMaxW);
+    const int waitCapY = showStorageWarn ? (kH - 196) : (kH - 140);
+    const int waitY = std::clamp(std::max(y + 18, 845), y + 12, std::max(y + 12, waitCapY));
+    const float waitCenterY = static_cast<float>(waitY + fonts_.regular.scaledPx(waitPx) / 2);
+    drawSpinner(c, left + 18.0f, waitCenterY, 14.0f, nowMs);
+    fonts_.regular.drawTruncated(c, waitStr, left + 48, waitY, waitPx, waitMaxW, kDim);
 
-    if (!isGfn && !platform::dataDirWritable()) {
+    if (showStorageWarn) {
         std::string pathAndErr = platform::dataDir() + " (errno " + std::to_string(platform::dataDirErrno()) + ")";
         std::string warn1 = trf(Str::StorageNotWritable, pathAndErr);
         std::string warn2 = trf(Str::StorageFixHint, platform::dataDir());
-        fonts_.semibold.draw(c, warn1, left, 932, 22, rgba(255, 160, 40));
-        fonts_.regular.draw(c, warn2, left, 962, 20, kGray);
+        const int w1Px = fitFontPx(fonts_.semibold, warn1, 20, 14, panelW);
+        int wy = waitY + lineStepPx(fonts_.regular, waitPx, 14);
+        fonts_.semibold.drawTruncated(c, warn1, left, wy, w1Px, panelW, rgba(255, 160, 40));
+        wy += lineStepPx(fonts_.semibold, w1Px, 4);
+        const int w2Px = fitFontPx(fonts_.regular, warn2, 18, 13, panelW);
+        fonts_.regular.drawTruncated(c, warn2, left, wy, w2Px, panelW, kGray);
     }
 
-    // Unified right column: QR code + discreet accessibility browser pill underneath
+    // Unified right column: QR code + wrapped caption + browser pill strictly inside vp.contentRight()
     std::string qrTarget = codeUrl_;
     if (!isGfn) {
         if (qrTarget.empty()) qrTarget = "https://www.microsoft.com/link";
@@ -910,32 +988,44 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
             qrTarget += (qrTarget.find('?') == std::string::npos ? "?otc=" : "&otc=") + code_;
         }
     }
-    const int qrRight = compact43_ ? 1620 : 1720;
-    const int qrSize = compact43_ ? 340 : 420;
+    const int qrTop = compact43_ ? 236 : 260;
+    const int qrRightEdge = std::min(vp.contentRight(), qrCenterX + (qrTargetPx + 40) / 2);
     Rect qbox{};
+    int ry = qrTop + qrTargetPx + 40;
     if (!qrTarget.empty()) {
-        qbox = drawQr(c, qrTarget, qrRight, 260, qrSize);
+        qbox = drawQr(c, qrTarget, qrRightEdge, qrTop, qrTargetPx);
         if (qbox.w > 0) {
-            const char* scanTxt = tr(Str::SignInScan);
-            int sw = fonts_.regular.measure(scanTxt, 24);
-            fonts_.regular.draw(c, scanTxt, qbox.x + (qbox.w - sw) / 2, qbox.y + qbox.h + 20, 24, kGray);
+            const int qcx = std::clamp(qbox.x + qbox.w / 2,
+                                       qrColLeft + std::min(qrColW, qbox.w) / 2,
+                                       vp.contentRight() - std::min(qrColW, qbox.w) / 2);
+            ry = qbox.y + qbox.h + 18;
+            const int scanPx = compact43_ ? 19 : 22;
+            const int scanStep = lineStepPx(fonts_.regular, scanPx, 4);
+            for (const auto& line : fonts_.regular.wrap(tr(Str::SignInScan), scanPx, qrColW, 3)) {
+                const int lw = fonts_.regular.measure(line, scanPx);
+                const int lx = std::clamp(qcx - lw / 2, qrColLeft, vp.contentRight() - lw);
+                fonts_.regular.draw(c, line, lx, ry, scanPx, kGray);
+                ry += scanStep;
+            }
         }
     }
 
     if ((caps_.openUrl || platform::hasTouchscreen()) && !qrTarget.empty()) {
         const bool showOpened = (signInBrowserFeedbackUntilMs_ > nowMs);
-        const int btnW = qbox.w > 0 ? std::min(qbox.w, 380) : 340;
+        const int btnW = std::min(qrColW, compact43_ ? 360 : 380);
         const int btnH = 54;
-        const int btnX = qbox.w > 0 ? (qbox.x + (qbox.w - btnW) / 2) : (qrRight - btnW);
-        const int btnY = qbox.w > 0 ? (qbox.y + qbox.h + 68) : 520;
+        const int centerRef = (qbox.w > 0) ? (qbox.x + qbox.w / 2) : qrCenterX;
+        const int btnX = std::clamp(centerRef - btnW / 2, qrColLeft, vp.contentRight() - btnW);
+        const int btnY = qbox.w > 0 ? std::min(kH - 148, ry + 16) : 520;
         signInBrowserBtn_ = {btnX, btnY, btnW, btnH};
         c.fillRect(signInBrowserBtn_, showOpened ? rgba(22, 101, 52, 210) : rgba(255, 255, 255, 18), 14);
         c.strokeRect(signInBrowserBtn_, showOpened ? rgba(74, 222, 128, 220) : rgba(255, 255, 255, 58), 1, 14);
         const char* rawLbl = showOpened ? tr(Str::BrowserOpenedHint) : tr(Str::OpenInBrowser);
-        const std::string lbl = fonts_.semibold.fit(rawLbl, 22, signInBrowserBtn_.w - 32);
-        const int lw = fonts_.semibold.measure(lbl, 22);
+        const int btnPx = fitFontPx(fonts_.semibold, rawLbl, 21, 14, signInBrowserBtn_.w - 28);
+        const std::string lbl = fonts_.semibold.fit(rawLbl, btnPx, signInBrowserBtn_.w - 28);
+        const int lw = fonts_.semibold.measure(lbl, btnPx);
         fonts_.semibold.draw(c, lbl, signInBrowserBtn_.x + (signInBrowserBtn_.w - lw) / 2,
-                             fonts_.semibold.centeredY(signInBrowserBtn_.y, signInBrowserBtn_.h, 22), 22, kWhite);
+                             fonts_.semibold.centeredY(signInBrowserBtn_.y, signInBrowserBtn_.h, btnPx), btnPx, kWhite);
     }
 
     if ((caps_.openUrl || platform::hasTouchscreen()) && !qrTarget.empty()) {
@@ -2936,26 +3026,42 @@ void AppUi::drawLaunching(Canvas& c, uint64_t nowMs, bool forTvPreview) {
 
 void AppUi::drawError(Canvas& c) {
     drawBackground(c);
-    int panelW = errorUrl_.empty() ? 1040 : 1300;
-    int maxTextW = errorUrl_.empty() ? (panelW - 112) : (panelW - 460);
-    auto lines = fonts_.regular.wrap(error_, 26, maxTextW, 8);
-    int h = 132 + static_cast<int>(lines.size()) * 38 + 56;
-    if (!errorUrl_.empty() && h < 460) h = 460;
-    Rect panel{(kW - panelW) / 2, (kH - h) / 2 - 40, panelW, h};
+    const ViewportBounds vp = uiViewportBounds(compact43_, 180, 60);
+    const int panelW = std::min(errorUrl_.empty() ? 1040 : 1300, vp.contentW());
+    const int qrSize = compact43_ ? 250 : 320;
+    const int maxTextW = errorUrl_.empty() ? (panelW - 112) : std::max(240, panelW - qrSize - 152);
+    const int errTitlePx = fitFontPx(fonts_.bold, tr(Str::ErrorTitle), compact43_ ? 38 : 44, 24, maxTextW);
+    const int bodyPx = compact43_ ? 22 : 25;
+    const int bodyStep = lineStepPx(fonts_.regular, bodyPx, 6);
+    const int scanPx = compact43_ ? 20 : 23;
+    const int scanStep = lineStepPx(fonts_.regular, scanPx, 6);
+    auto lines = fonts_.regular.wrap(error_, bodyPx, maxTextW, 8);
+    std::vector<std::string> qrLines;
+    if (!errorUrl_.empty()) {
+        qrLines = fonts_.regular.wrap(tr(Str::ScanQrToResolve), scanPx, maxTextW, 4);
+    }
+    int h = 52 + lineStepPx(fonts_.bold, errTitlePx, 20) + static_cast<int>(lines.size()) * bodyStep + 56;
+    if (!qrLines.empty()) h += 16 + static_cast<int>(qrLines.size()) * scanStep;
+    if (!errorUrl_.empty() && h < qrSize + 152) h = qrSize + 152;
+    h = std::min(h, kH - 144);
+    const int py = std::clamp((kH - h) / 2 - 28, 40, std::max(40, kH - 104 - h));
+    Rect panel{vp.centerX() - panelW / 2, py, panelW, h};
     c.fillRect(panel, kPanel, 24);
-    fonts_.bold.draw(c, tr(Str::ErrorTitle), panel.x + 56, panel.y + 52, 44, kWhite);
-    int y = panel.y + 132;
+    fonts_.bold.drawTruncated(c, tr(Str::ErrorTitle), panel.x + 56, panel.y + 44, errTitlePx, maxTextW, kWhite);
+    int y = panel.y + 44 + lineStepPx(fonts_.bold, errTitlePx, 20);
     for (const auto& line : lines) {
-        fonts_.regular.draw(c, line, panel.x + 56, y, 26, kGray);
-        y += 38;
+        if (y + bodyStep > panel.y + panel.h - 28) break;
+        fonts_.regular.draw(c, line, panel.x + 56, y, bodyPx, kGray);
+        y += bodyStep;
     }
     if (!errorUrl_.empty()) {
-        y += 16;
-        for (const auto& line : fonts_.regular.wrap(tr(Str::ScanQrToResolve), 24, maxTextW, 4)) {
-            fonts_.regular.draw(c, line, panel.x + 56, y, 24, rgba(220, 220, 255));
-            y += 34;
+        y += 14;
+        for (const auto& line : qrLines) {
+            if (y + scanStep > panel.y + panel.h - 24) break;
+            fonts_.regular.draw(c, line, panel.x + 56, y, scanPx, rgba(220, 220, 255));
+            y += scanStep;
         }
-        drawQr(c, errorUrl_, panel.x + panel.w - 56, panel.y + 56, 320, qrcodegen_Ecc_LOW);
+        drawQr(c, errorUrl_, panel.x + panel.w - 48, panel.y + 52, qrSize, qrcodegen_Ecc_LOW);
     }
     if (!errorGame_.titleId.empty() || !errorGame_.productId.empty()) {
         bool free = (isFreeGameLocked(errorGame_) || errorGame_.freeInStore) && !errorGame_.playable;
@@ -2978,31 +3084,42 @@ void AppUi::drawReport(Canvas& c) {
     // A panel over the screen: the heading and what the QR code does on the
     // left, the code on the right (dense: about 1.8 KB, so large).
     c.fillRect({0, 0, kW, kH}, rgba(0, 0, 0, 170));
-    constexpr int kPanelW = 1500, kPanelH = 720;
-    Rect panel{(kW - kPanelW) / 2, (kH - kPanelH) / 2 - 30, kPanelW, kPanelH};
+    const ViewportBounds vp = uiViewportBounds(compact43_, 120, 50);
+    const int kPanelW = std::min(compact43_ ? 1340 : 1500, vp.contentW());
+    const int kPanelH = 720;
+    const int qrSize = compact43_ ? 400 : 600;
+    Rect panel{vp.centerX() - kPanelW / 2, (kH - kPanelH) / 2 - 30, kPanelW, kPanelH};
     c.fillRect({panel.x + 8, panel.y + 12, panel.w, panel.h}, rgba(0, 0, 0, 120), 26);
     c.fillRect(panel, kPanel, 24);
     c.strokeRect(panel, rgba(255, 255, 255, 50), 2, 24);
-    Rect qr = drawQr(c, reportUrl_, panel.x + panel.w - 48, panel.y + 48, 600, qrcodegen_Ecc_LOW);
-    int textW = (qr.w ? qr.x : panel.x + panel.w) - panel.x - 112;
-    int y = panel.y + 56;
-    for (const auto& line : fonts_.bold.wrap(reportHeading_, 40, textW, 3)) {
-        fonts_.bold.draw(c, line, panel.x + 56, y, 40, kWhite);
-        y += 54;
+    Rect qr = drawQr(c, reportUrl_, panel.x + panel.w - 48, panel.y + 48, qrSize, qrcodegen_Ecc_LOW);
+    int textW = std::max(240, (qr.w ? qr.x : panel.x + panel.w) - panel.x - 112);
+    int y = panel.y + 48;
+    const int headPx = compact43_ ? 34 : 40;
+    const int headStep = lineStepPx(fonts_.bold, headPx, 10);
+    for (const auto& line : fonts_.bold.wrap(reportHeading_, headPx, textW, 3)) {
+        fonts_.bold.draw(c, line, panel.x + 56, y, headPx, kWhite);
+        y += headStep;
     }
-    y += 24;
+    y += 18;
+    const int bodyPx = compact43_ ? 22 : 25;
+    const int bodyStep = lineStepPx(fonts_.regular, bodyPx, 6);
     for (Str s : {Str::ReportScan, Str::ReportIncludes}) {
-        for (const auto& line : fonts_.regular.wrap(tr(s), 26, textW, 4)) {
-            fonts_.regular.draw(c, line, panel.x + 56, y, 26, kGray);
-            y += 38;
+        for (const auto& line : fonts_.regular.wrap(tr(s), bodyPx, textW, 4)) {
+            if (y + bodyStep > panel.y + panel.h - 104) break;
+            fonts_.regular.draw(c, line, panel.x + 56, y, bodyPx, kGray);
+            y += bodyStep;
         }
-        y += 20;
+        y += 14;
     }
     if (!reportDetail_.empty()) {
-        y += 8;
-        for (const auto& line : fonts_.regular.wrap(reportDetail_, 22, textW, 3)) {
-            fonts_.regular.draw(c, line, panel.x + 56, y, 22, kWhite);
-            y += 32;
+        y += 6;
+        const int detPx = compact43_ ? 19 : 22;
+        const int detStep = lineStepPx(fonts_.regular, detPx, 6);
+        for (const auto& line : fonts_.regular.wrap(reportDetail_, detPx, textW, 3)) {
+            if (y + detStep > panel.y + panel.h - 104) break;
+            fonts_.regular.draw(c, line, panel.x + 56, y, detPx, kWhite);
+            y += detStep;
         }
     }
 
@@ -3016,16 +3133,20 @@ void AppUi::drawReport(Canvas& c) {
         Rect backBtn{panel.x + 56, panel.y + panel.h - 80, 220, 54};
         c.fillRect(backBtn, rgba(60, 60, 60, 220), 14);
         c.strokeRect(backBtn, rgba(255, 255, 255, 50), 1, 14);
-        int bw = fonts_.semibold.measure(tr(Str::Back), 22);
-        fonts_.semibold.draw(c, tr(Str::Back), backBtn.x + (backBtn.w - bw) / 2,
-                             fonts_.semibold.centeredY(backBtn.y, backBtn.h, 22), 22, kWhite);
+        const int bPx = fitFontPx(fonts_.semibold, tr(Str::Back), 22, 14, backBtn.w - 24);
+        const std::string bLbl = fonts_.semibold.fit(tr(Str::Back), bPx, backBtn.w - 24);
+        int bw = fonts_.semibold.measure(bLbl, bPx);
+        fonts_.semibold.draw(c, bLbl, backBtn.x + (backBtn.w - bw) / 2,
+                             fonts_.semibold.centeredY(backBtn.y, backBtn.h, bPx), bPx, kWhite);
 
-        Rect urlBtn{backBtn.x + backBtn.w + 20, backBtn.y, 340, 54};
+        Rect urlBtn{backBtn.x + backBtn.w + 20, backBtn.y, std::min(340, std::max(180, textW - backBtn.w - 20)), 54};
         c.fillRect(urlBtn, rgba(16, 124, 65, 220), 14);
         c.strokeRect(urlBtn, rgba(30, 180, 90, 200), 1, 14);
-        int uw = fonts_.semibold.measure(tr(Str::OpenInBrowser), 22);
-        fonts_.semibold.draw(c, tr(Str::OpenInBrowser), urlBtn.x + (urlBtn.w - uw) / 2,
-                             fonts_.semibold.centeredY(urlBtn.y, urlBtn.h, 22), 22, kWhite);
+        const int uPx = fitFontPx(fonts_.semibold, tr(Str::OpenInBrowser), 22, 14, urlBtn.w - 24);
+        const std::string uLbl = fonts_.semibold.fit(tr(Str::OpenInBrowser), uPx, urlBtn.w - 24);
+        int uw = fonts_.semibold.measure(uLbl, uPx);
+        fonts_.semibold.draw(c, uLbl, urlBtn.x + (urlBtn.w - uw) / 2,
+                             fonts_.semibold.centeredY(urlBtn.y, urlBtn.h, uPx), uPx, kWhite);
     }
 
     c.fillRect({0, kH - 80, kW, 80}, kBg);
@@ -3072,8 +3193,10 @@ void AppUi::drawQuitPrompt(Canvas& c) {
         Rect b{panel.x + 56 + i * (kButtonW + 24), panel.y + panel.h - kButtonH - 44, kButtonW, kButtonH};
         bool on = i == promptFocus_;
         c.fillRect(b, on ? kWhite : rgba(255, 255, 255, 30), 14);
-        int tw = fonts_.semibold.measure(labels[i], 28);
-        fonts_.semibold.draw(c, labels[i], b.x + (b.w - tw) / 2, fonts_.semibold.centeredY(b.y, b.h, 28), 28,
+        const int bPx = fitFontPx(fonts_.semibold, labels[i], 28, 16, b.w - 24);
+        const std::string lbl = fonts_.semibold.fit(labels[i], bPx, b.w - 24);
+        int tw = fonts_.semibold.measure(lbl, bPx);
+        fonts_.semibold.draw(c, lbl, b.x + (b.w - tw) / 2, fonts_.semibold.centeredY(b.y, b.h, bPx), bPx,
                              on ? kBg : kWhite);
     }
     c.fillRect({0, kH - 80, kW, 80}, kBg);  // its own hints over drawModal's
@@ -3087,10 +3210,14 @@ void AppUi::drawUpdatePrompt(Canvas& c) {
     c.fillRect({panel.x + 8, panel.y + 12, panel.w, panel.h}, rgba(0, 0, 0, 120), 26);  // shadow
     c.fillRect(panel, kPanel, 24);
     c.strokeRect(panel, rgba(255, 255, 255, 50), 2, 24);
-    fonts_.bold.draw(c, trf(Str::UpdateAvailable, updateAvailable_), panel.x + 56, panel.y + 48, 44, kWhite);
-    auto lines = fonts_.regular.wrap(tr(Str::UpdatePrompt), 26, kPanelW - 112, 2);
+    const std::string updTitle = trf(Str::UpdateAvailable, updateAvailable_);
+    const int titlePx = fitFontPx(fonts_.bold, updTitle, 44, 24, kPanelW - 112);
+    fonts_.bold.drawTruncated(c, updTitle, panel.x + 56, panel.y + 44, titlePx, kPanelW - 112, kWhite);
+    const int bodyStep = lineStepPx(fonts_.regular, 25, 6);
+    auto lines = fonts_.regular.wrap(tr(Str::UpdatePrompt), 25, kPanelW - 112, 2);
+    int py = panel.y + 44 + lineStepPx(fonts_.bold, titlePx, 16);
     for (size_t i = 0; i < lines.size(); ++i)
-        fonts_.regular.draw(c, lines[i], panel.x + 56, panel.y + 124 + static_cast<int>(i) * 36, 26, kGray);
+        fonts_.regular.draw(c, lines[i], panel.x + 56, py + static_cast<int>(i) * bodyStep, 25, kGray);
 
     // 3 buttons: Update now (0), What's new (1), Not now (2)
     const char* labels[3] = {tr(Str::UpdateNow), tr(Str::WhatsNew), tr(Str::NotNow)};
@@ -3099,8 +3226,10 @@ void AppUi::drawUpdatePrompt(Canvas& c) {
         Rect b{panel.x + 56 + i * (kButtonW + kGap), panel.y + panel.h - kButtonH - 44, kButtonW, kButtonH};
         bool on = i == promptFocus_;
         c.fillRect(b, on ? kWhite : rgba(255, 255, 255, 30), 14);
-        int tw = fonts_.semibold.measure(labels[i], 24);
-        fonts_.semibold.draw(c, labels[i], b.x + (b.w - tw) / 2, fonts_.semibold.centeredY(b.y, b.h, 24), 24,
+        const int bPx = fitFontPx(fonts_.semibold, labels[i], 24, 15, b.w - 24);
+        const std::string lbl = fonts_.semibold.fit(labels[i], bPx, b.w - 24);
+        int tw = fonts_.semibold.measure(lbl, bPx);
+        fonts_.semibold.draw(c, lbl, b.x + (b.w - tw) / 2, fonts_.semibold.centeredY(b.y, b.h, bPx), bPx,
                              on ? kBg : kWhite);
     }
     c.fillRect({0, kH - 80, kW, 80}, kBg);  // the home screen's hints, under the pop-up's
@@ -3750,9 +3879,14 @@ void AppUi::drawOnboarding(Canvas& c, uint64_t nowMs) {
         f.draw(c, text, tx + 2, y + 4, px, dropCol);
         f.draw(c, text, tx, y, px, color);
     };
-    const int cx = kW / 2;
-    drawOutlinedCentered(fonts_.bold, tr(Str::OnboardingTitle), cx, 62, compact43_ ? 46 : 54, kWhite, 210);
-    drawOutlinedCentered(fonts_.regular, tr(Str::OnboardingSubtitle), cx, 132, compact43_ ? 26 : 30,
+    const ViewportBounds vp = uiViewportBounds(compact43_, 100, 50);
+    const int cx = vp.centerX();
+    const int maxHeaderW = vp.contentW();
+    const int hdrTitlePx = fitFontPx(fonts_.bold, tr(Str::OnboardingTitle), compact43_ ? 44 : 54, 24, maxHeaderW);
+    drawOutlinedCentered(fonts_.bold, tr(Str::OnboardingTitle), cx, 54, hdrTitlePx, kWhite, 210);
+    const int hdrSubY = 54 + lineStepPx(fonts_.bold, hdrTitlePx, 10);
+    const int hdrSubPx = fitFontPx(fonts_.regular, tr(Str::OnboardingSubtitle), compact43_ ? 24 : 30, 16, maxHeaderW);
+    drawOutlinedCentered(fonts_.regular, tr(Str::OnboardingSubtitle), cx, hdrSubY, hdrSubPx,
                          rgba(225, 235, 230), 190);
 
     // Lock provider emblems dead-center inside the two artwork energy orbs!
@@ -3789,30 +3923,42 @@ void AppUi::drawOnboarding(Canvas& c, uint64_t nowMs) {
             drawLogo(c, s.orbX, s.orbY, emblemR);
         }
 
-        // Crisp outlined/shadowed typography directly over the artwork (no black scrim box)
-        const int maxTitleW = compact43_ ? 440 : 540;
-        const int titlePx = static_cast<int>(std::lround(38.0f + 8.0f * s.focus));
-        const std::string titleTxt = fonts_.bold.fit(tr(s.title), titlePx, maxTitleW);
+        // Crisp outlined/shadowed typography directly over the artwork, safeguarded to viewport & center gap
+        const int maxColW = compact43_ ? 500 : 550;
+        const int baseTitlePx = static_cast<int>(std::lround((compact43_ ? 34.0f : 38.0f) + 6.0f * s.focus));
+        const int titlePx = fitFontPx(fonts_.bold, tr(s.title), baseTitlePx, 22, maxColW);
+        const std::string titleTxt = fonts_.bold.fit(tr(s.title), titlePx, maxColW);
         const uint8_t titleAlpha = static_cast<uint8_t>(190.0f + 65.0f * s.focus);
         const uint8_t titleShadow = static_cast<uint8_t>(165.0f + 70.0f * s.focus);
-        drawOutlinedCentered(fonts_.bold, titleTxt, static_cast<int>(std::lround(s.orbX)), 678,
+        const int titleY = 656;
+        drawOutlinedCentered(fonts_.bold, titleTxt, static_cast<int>(std::lround(s.orbX)), titleY,
                              titlePx, withAlpha(kWhite, titleAlpha), titleShadow);
 
-        const int subPx = compact43_ ? 21 : 23;
-        const int maxSubW = compact43_ ? 430 : 540;
-        const auto subLines = fonts_.regular.wrap(tr(s.sub), subPx, maxSubW, 2);
+        int subPx = compact43_ ? 18 : 22;
+        while (subPx > 15 && fonts_.regular.wrap(tr(s.sub), subPx, maxColW, 4).size() > 3) {
+            --subPx;
+        }
+        const auto subLines = fonts_.regular.wrap(tr(s.sub), subPx, maxColW, 3);
         const uint8_t subAlpha = static_cast<uint8_t>(170.0f + 85.0f * s.focus);
         const uint8_t subShadow = static_cast<uint8_t>(155.0f + 75.0f * s.focus);
-        int subY = 738;
+        const int subStep = lineStepPx(fonts_.regular, subPx, 4);
+        int subY = titleY + lineStepPx(fonts_.bold, titlePx, 10);
         for (const auto& line : subLines) {
             drawOutlinedCentered(fonts_.regular, line, static_cast<int>(std::lround(s.orbX)), subY,
                                  subPx, withAlpha(rgba(232, 240, 236), subAlpha), subShadow);
-            subY += subPx + 7;
+            subY += subStep;
         }
 
-        const int pillW = static_cast<int>(std::lround(204.0f + 44.0f * s.focus));
-        const int pillH = static_cast<int>(std::lround(48.0f + 8.0f * s.focus));
-        Rect pill{static_cast<int>(std::lround(s.orbX)) - pillW / 2, 824, pillW, pillH};
+        const int ctaBasePx = isFocused ? (compact43_ ? 20 : 23) : (compact43_ ? 18 : 20);
+        const int ctaPx = fitFontPx(fonts_.semibold, tr(Str::ConnectAccount), ctaBasePx, 14, maxColW - 56);
+        const std::string ctaLbl = fonts_.semibold.fit(tr(Str::ConnectAccount), ctaPx, maxColW - 56);
+        const int cw = fonts_.semibold.measure(ctaLbl, ctaPx);
+        const int minPillW = static_cast<int>(std::lround(204.0f + 44.0f * s.focus));
+        const int pillW = std::clamp(cw + 56, minPillW, maxColW - 16);
+        const int pillH = std::max(static_cast<int>(std::lround(48.0f + 8.0f * s.focus)),
+                                   fonts_.semibold.scaledPx(ctaPx) + 22);
+        const int pillY = std::clamp(std::max(824, subY + 14), 790, kH - 148);
+        Rect pill{static_cast<int>(std::lround(s.orbX)) - pillW / 2, pillY, pillW, pillH};
         if (isFocused) {
             c.fillRect(pill, s.glowPill, pillH / 2);
             c.strokeRect({pill.x - 3, pill.y - 3, pill.w + 6, pill.h + 6}, kWhite, 3, pillH / 2 + 3);
@@ -3820,9 +3966,6 @@ void AppUi::drawOnboarding(Canvas& c, uint64_t nowMs) {
             c.fillRect(pill, rgba(16, 20, 18, 165), pillH / 2);
             c.strokeRect(pill, rgba(255, 255, 255, 68), 1, pillH / 2);
         }
-        const int ctaPx = isFocused ? 23 : 20;
-        const std::string ctaLbl = fonts_.semibold.fit(tr(Str::ConnectAccount), ctaPx, pill.w - 32);
-        const int cw = fonts_.semibold.measure(ctaLbl, ctaPx);
         fonts_.semibold.draw(c, ctaLbl, pill.x + (pill.w - cw) / 2,
                              fonts_.semibold.centeredY(pill.y, pill.h, ctaPx), ctaPx,
                              isFocused ? kWhite : rgba(215, 220, 220));
