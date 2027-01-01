@@ -185,6 +185,10 @@ struct StreamSession::Impl {
     uint64_t lastKeyframeMs = 0;
     VideoReceiveStats videoStats;
     std::shared_ptr<RtcpReporter> videoReporter;
+    std::shared_ptr<RtcpReporter> audioReporter;
+    std::shared_ptr<TwccTracker> twccTracker;
+    int videoTwccExtId = 0;
+    int audioTwccExtId = 0;
     std::weak_ptr<H264Receiver> videoReceiver;  // owned by the video track
     std::string remoteOfferSdp;
     media::VideoCodec videoCodecSelected = media::VideoCodec::H264;
@@ -895,6 +899,26 @@ struct StreamSession::Impl {
                 videoReporter->setPrimaryFilter(neg.mediaSsrc, neg.mediaPt);
             }
         }
+        const int vTwcc = parseTwccExtIdForMedia(sdp, "video", /*requireRtcpFb=*/true);
+        const int aTwcc = parseTwccExtIdForMedia(sdp, "audio", /*requireRtcpFb=*/false);
+        if (vTwcc > 0) {
+            std::shared_ptr<TwccTracker> tracker;
+            std::shared_ptr<RtcpReporter> vRep;
+            std::shared_ptr<RtcpReporter> aRep;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!twccTracker) twccTracker = std::make_shared<TwccTracker>();
+                tracker = twccTracker;
+                videoTwccExtId = vTwcc;
+                audioTwccExtId = aTwcc;
+                vRep = videoReporter;
+                aRep = audioReporter;
+            }
+            if (vRep) vRep->setTwcc(tracker, vTwcc, /*emitFeedback=*/true);
+            if (aRep && aTwcc > 0) aRep->setTwcc(tracker, aTwcc, /*emitFeedback=*/false);
+            XC_LOGI("sdp %s: TWCC enabled (videoExt=%d audioExt=%d)",
+                    requireFidSsrc ? "answer" : "remote-offer", vTwcc, aTwcc);
+        }
         videoRepairConfigured = true;
     }
 
@@ -1211,12 +1235,21 @@ struct StreamSession::Impl {
                         XC_LOGI("audio track: kept Opus (%zu PT), stripped %zu non-Opus payload types",
                                 keptAudioPts.size(), removeAudioPts.size());
                     }
+                    auto aRep = std::make_shared<RtcpReporter>(48000, 0);
+                    std::shared_ptr<TwccTracker> trackerSnap;
+                    int aTwccSnap = 0;
                     {
                         std::lock_guard<std::mutex> lock(mutex);
                         audio = track;
+                        audioReporter = aRep;
+                        trackerSnap = twccTracker;
+                        aTwccSnap = audioTwccExtId;
+                    }
+                    if (trackerSnap && aTwccSnap > 0) {
+                        aRep->setTwcc(trackerSnap, aTwccSnap, /*emitFeedback=*/false);
                     }
                     auto audioDepacketizer = std::make_shared<rtc::OpusRtpDepacketizer>();
-                    audioDepacketizer->addToChain(std::make_shared<RtcpReporter>(48000, 0));
+                    audioDepacketizer->addToChain(aRep);
                     track->setMediaHandler(audioDepacketizer);
                     track->onFrame([this, keptAudioPts](rtc::binary data, rtc::FrameInfo info) {
                         if (!keptAudioPts.empty() && !keptAudioPts.count(static_cast<int>(info.payloadType))) {

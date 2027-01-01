@@ -818,7 +818,7 @@ const char* StreamMenu::itemDescription(int item) const {
         case Upscaler: return tr(Str::MenuDescUpscaler);
         case Sharpness: return tr(Str::MenuDescSharpness);
         case Deband: return tr(Str::MenuDescDeband);
-        case Resolution: return tr(Str::SettingDescResolution);
+        case Resolution: return tr(gfnStream_ ? Str::MenuDescGfnResolution : Str::SettingDescResolution);
         case VideoDecoderItem: return tr(Str::SettingDescVideoDecoder);
         case FpsLimiterItem: return tr(Str::SettingDescFpsLimit);
         case BitrateLimiterItem: return tr(Str::SettingDescBitrateCap);

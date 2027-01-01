@@ -150,6 +150,7 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
     bool videoHandled = false;
     bool bandwidthEmitted = false;
     std::vector<int> rembPts;
+    std::vector<int> twccPts;
     std::vector<int> fmtpPatchedPts;
 
     auto ensureLineBreak = [&] {
@@ -165,7 +166,9 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
     auto flushMissingVideoAttrs = [&] {
         emitBandwidthIfPending();
         for (int pt : videoPts) {
-            if (std::find(rembPts.begin(), rembPts.end(), pt) == rembPts.end()) {
+            const bool hasRemb = std::find(rembPts.begin(), rembPts.end(), pt) != rembPts.end();
+            const bool hasTwcc = std::find(twccPts.begin(), twccPts.end(), pt) != twccPts.end();
+            if (!hasRemb && !hasTwcc) {
                 ensureLineBreak();
                 out += "a=rtcp-fb:" + std::to_string(pt) + " goog-remb\r\n";
                 rembPts.push_back(pt);
@@ -220,15 +223,22 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                 continue;
             }
             emitBandwidthIfPending();
-            // Strip TWCC / transport-cc because libdatachannel + RtcpReporter only send REMB;
-            // accepting transport-cc without sending TWCC makes GFN ignore REMB, while injecting
-            // x-google-{min,start,max}-bitrate prevents libwebrtc from capping REMB streams at ~2.5 Mbps.
+            // Preserve TWCC / transport-cc when offered so servers that only
+            // negotiate transport-cc (e.g. GeForce NOW) receive native RTCP
+            // PT=205/FMT=15 feedback from TwccTracker; fall back to goog-remb
+            // only for codecs without transport-cc. Inject x-google-{min,start,max}-bitrate
+            // so libwebrtc does not cap streams at ~2.5 Mbps.
             if (content.rfind("a=rtcp-fb:", 0) == 0) {
                 const std::string up = upperCopy(content);
                 if (up.find(" TRANSPORT-CC") != std::string::npos) {
-                    continue;
-                }
-                if (up.find(" GOOG-REMB") != std::string::npos) {
+                    int pt = -1;
+                    const char* b = content.data() + 10;
+                    const char* e = content.data() + content.size();
+                    const auto [p, ec] = std::from_chars(b, e, pt);
+                    if (ec == std::errc{} && p > b && (p == e || *p == ' ' || *p == '\t') && pt >= 0) {
+                        twccPts.push_back(pt);
+                    }
+                } else if (up.find(" GOOG-REMB") != std::string::npos) {
                     int pt = -1;
                     const char* b = content.data() + 10;
                     const char* e = content.data() + content.size();
@@ -236,11 +246,6 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
                     if (ec == std::errc{} && p > b && (p == e || *p == ' ' || *p == '\t') && pt >= 0) {
                         rembPts.push_back(pt);
                     }
-                }
-            } else if (content.rfind("a=extmap:", 0) == 0) {
-                const std::string up = upperCopy(content);
-                if (up.find("TRANSPORT-WIDE-CC-EXTENSIONS-01") != std::string::npos) {
-                    continue;
                 }
             } else if (content.rfind("a=fmtp:", 0) == 0) {
                 int pt = -1;
@@ -1759,7 +1764,7 @@ bool GfnSessionClient::sendSdpAnswer(const std::string& answer, std::string& err
     line("a=vqos.fec.repairMinPercent:5");
     line("a=vqos.fec.repairPercent:5");
     line("a=vqos.fec.repairMaxPercent:35");
-    line("a=vqos.drc.minRequiredBitrateCheckEnabled:1");
+    line("a=vqos.drc.minRequiredBitrateCheckEnabled:0");
     line("a=vqos.dynamicStreamingMode:0");
     line("a=vqos.bllFec.enable:0");
     line("a=vqos.drc.enable:0");

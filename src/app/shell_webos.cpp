@@ -4,6 +4,7 @@
 #include "app/shell.h"
 #include "display/display.h"
 #include "media/audio_out.h"
+#include "platform/toasts.h"
 #include "util/log.h"
 
 #include <SDL2/SDL.h>
@@ -104,6 +105,7 @@ bool afterDisplay(bool haveDisplay) {
         XC_LOGE("webos shell: display init failed, cannot continue");
         return false;
     }
+    platform::enableToasts(true);
     return true;
 }
 

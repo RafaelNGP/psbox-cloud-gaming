@@ -4652,8 +4652,8 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
     using namespace xc::stream;
 
     // 1. patchGfnVideoAnswerSdp replaces low b=AS / b=TIAS, enforces RFC 4566 §5 order
-    //    (m= -> c= -> b= -> a=), strips transport-cc/TWCC, injects goog-remb if absent,
-    //    and leaves m=audio untouched.
+    //    (m= -> c= -> b= -> a=), preserves transport-cc/TWCC without injecting
+    //    unsolicited goog-remb for TWCC codecs, and leaves m=audio untouched.
     {
         const std::string raw =
             "v=0\r\n"
@@ -4676,9 +4676,9 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         CHECK(patched.find("m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\nc=IN IP4 0.0.0.0\r\nb=AS:40000\r\n") != std::string::npos);
         CHECK(patched.find("b=AS:8000") == std::string::npos);
         CHECK(patched.find("b=TIAS:") == std::string::npos);
-        CHECK(patched.find("transport-cc") == std::string::npos);
-        CHECK(patched.find("transport-wide-cc-extensions-01") == std::string::npos);
-        CHECK(patched.find("a=rtcp-fb:96 goog-remb\r\n") != std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:96 transport-cc\r\n") != std::string::npos);
+        CHECK(patched.find("a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n") != std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:96 goog-remb\r\n") == std::string::npos);
         CHECK(patched.find("a=rtcp-fb:96 nack\r\n") != std::string::npos);
         CHECK(patched.find("a=fmtp:96 x-google-min-bitrate=10000;x-google-start-bitrate=30000;x-google-max-bitrate=40000\r\n") != std::string::npos);
         // RTX and audio must never get x-google video bitrate hints.
@@ -4687,7 +4687,7 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
     }
 
     // 1c. Existing video a=fmtp keeps codec parameters, replaces stale low x-google caps,
-    //     and leaves rtx/audio a=fmtp lines completely untouched.
+    //     injects goog-remb when transport-cc is absent, and leaves rtx/audio a=fmtp untouched.
     {
         const std::string raw =
             "v=0\r\n"
@@ -4705,6 +4705,7 @@ static void testGfnAnswerSdpPatchAndNvstV3Rumble() {
         CHECK(patched.find("a=fmtp:97 apt=96\r\n") != std::string::npos);
         CHECK(patched.find("x-google-max-bitrate=2000") == std::string::npos);
         CHECK(patched.find("x-google-start-bitrate=1500") == std::string::npos);
+        CHECK(patched.find("a=rtcp-fb:96 goog-remb\r\n") != std::string::npos);
         CHECK(patched.find(
             "a=fmtp:96 level-asymmetry-allowed=1;profile-level-id=42e01f;"
             "x-google-min-bitrate=4000;x-google-start-bitrate=7500;x-google-max-bitrate=10000\r\n") != std::string::npos);
@@ -5838,6 +5839,205 @@ static void testFpsPacer() {
     CHECK(p.allow(533333ull, 30));
 }
 
+static void testAudioRtpTimeline() {
+    using Action = app::AudioRtpTimeline::Action;
+    app::AudioRtpTimeline tl;
+    int32_t diff = 0;
+
+    // First packet plays; in-order packets report exact diff.
+    CHECK(tl.observe(1, 100000u, 960, &diff) == Action::Play);
+    CHECK(tl.observe(1, 100960u, 960, &diff) == Action::Play);
+    CHECK(diff == 960);
+
+    // Duplicate and small out-of-order packets skip.
+    CHECK(tl.observe(1, 100960u, 960, &diff) == Action::Skip);
+    CHECK(diff == 0);
+    CHECK(tl.observe(1, 100000u, 960, &diff) == Action::Skip);
+    CHECK(diff == -960);
+
+    // New WebRTC session epoch with a completely different / backward RTP timestamp resyncs immediately.
+    CHECK(tl.observe(2, 0x10000000u, 960, &diff) == Action::Resync);
+    CHECK(tl.observe(2, 0x100003C0u, 960, &diff) == Action::Play);
+    CHECK(diff == 960);
+
+    // Same-epoch huge backward jump (> 50 frames) resyncs instead of permanently muting.
+    CHECK(tl.observe(2, 0x100003C0u - 96000u, 960, &diff) == Action::Resync);
+    CHECK(tl.observe(2, 0x100003C0u - 96000u + 960u, 960, &diff) == Action::Play);
+    CHECK(diff == 960);
+
+    // Five consecutive backward/duplicate packets in the same epoch also trigger Resync.
+    tl.reset();
+    CHECK(tl.observe(3, 50000u, 960, &diff) == Action::Play);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(tl.observe(3, 49040u, 960, &diff) == Action::Skip);
+    }
+    CHECK(tl.observe(3, 49040u, 960, &diff) == Action::Resync);
+}
+
+static void testTwccFeedbackGeneration() {
+    using namespace xc::stream;
+
+    // 1. parseTwccExtIdForMedia parses video (requiring rtcp-fb) and audio (optional rtcp-fb),
+    //    supports direction suffix and 2-byte extmap IDs, and rejects non-TWCC SDPs.
+    const std::string gfnSdp =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=extmap:3/sendonly http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+        "a=rtpmap:96 H264/90000\r\n"
+        "a=rtcp-fb:96 transport-cc\r\n";
+    CHECK(parseTwccExtIdForMedia(gfnSdp, "video", true) == 5);
+    CHECK(parseTwccExtIdForMedia(gfnSdp, "audio", false) == 3);
+    CHECK(parseTwccExtIdForMedia(gfnSdp, "audio", true) == 0);
+
+    const std::string xcloudSdp =
+        "v=0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 102\r\n"
+        "a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+        "a=rtcp-fb:102 goog-remb\r\n";
+    CHECK(parseTwccExtIdForMedia(xcloudSdp, "video", true) == 0);
+    CHECK(parseTwccExtIdForMedia(xcloudSdp, "video", false) == 5);
+
+    // 2-byte extmap ID (> 14)
+    const std::string twoByteSdp =
+        "v=0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=extmap:20 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+        "a=rtcp-fb:96 transport-cc\r\n";
+    CHECK(parseTwccExtIdForMedia(twoByteSdp, "video", true) == 20);
+
+    // 2. extractTwccSeq supports RFC 5285 1-byte (0xBEDE) with padding & CSRC, and 2-byte (0x1000).
+    auto makeRtp1Byte = [](uint8_t pt, uint16_t rtpSeq, uint32_t ssrc, uint8_t extId, uint16_t twccSeq,
+                           bool withCsrc = false) {
+        std::vector<uint8_t> pkt(12 + (withCsrc ? 4 : 0), 0);
+        pkt[0] = static_cast<uint8_t>(0x90u | (withCsrc ? 1u : 0u));  // V=2, X=1
+        pkt[1] = pt;
+        pkt[2] = static_cast<uint8_t>(rtpSeq >> 8);
+        pkt[3] = static_cast<uint8_t>(rtpSeq & 0xFF);
+        pkt[8] = static_cast<uint8_t>(ssrc >> 24);
+        pkt[9] = static_cast<uint8_t>(ssrc >> 16);
+        pkt[10] = static_cast<uint8_t>(ssrc >> 8);
+        pkt[11] = static_cast<uint8_t>(ssrc & 0xFF);
+        // Extension header: 0xBEDE, length = 2 words (8 bytes)
+        pkt.insert(pkt.end(), {0xBE, 0xDE, 0x00, 0x02});
+        pkt.push_back(0x00);  // padding byte
+        pkt.push_back(static_cast<uint8_t>((extId << 4) | 0x01u));  // len = 2 bytes
+        pkt.push_back(static_cast<uint8_t>(twccSeq >> 8));
+        pkt.push_back(static_cast<uint8_t>(twccSeq & 0xFF));
+        pkt.insert(pkt.end(), {0x00, 0x00, 0x00, 0x00});  // trailing padding
+        pkt.push_back(0x80);  // dummy payload
+        return pkt;
+    };
+    auto makeRtp2Byte = [](uint8_t extId, uint16_t twccSeq) {
+        std::vector<uint8_t> pkt(12, 0);
+        pkt[0] = 0x90u;
+        pkt[1] = 96;
+        pkt.insert(pkt.end(), {0x10, 0x00, 0x00, 0x01});  // 2-byte header, 1 word
+        pkt.push_back(extId);
+        pkt.push_back(0x02);
+        pkt.push_back(static_cast<uint8_t>(twccSeq >> 8));
+        pkt.push_back(static_cast<uint8_t>(twccSeq & 0xFF));
+        return pkt;
+    };
+
+    uint16_t seqOut = 0;
+    const auto p1 = makeRtp1Byte(96, 1, 0x11223344u, 5, 0xABCDu, true);
+    CHECK(extractTwccSeq(p1.data(), p1.size(), 5, seqOut));
+    CHECK(seqOut == 0xABCDu);
+    CHECK(!extractTwccSeq(p1.data(), p1.size(), 6, seqOut));
+
+    const auto p2 = makeRtp2Byte(20, 0x1234u);
+    CHECK(extractTwccSeq(p2.data(), p2.size(), 20, seqOut));
+    CHECK(seqOut == 0x1234u);
+
+    // 3. TwccTracker handles gaps, negative (out-of-order) deltas, and 16-bit wraparound.
+    {
+        TwccTracker tracker;
+        tracker.recordPacket(65534, 1000000, 0xCAFEBABEu);
+        // 65535 intentionally missing (gap)
+        tracker.recordPacket(1, 1004000, 0xCAFEBABEu);  // out-of-order arrives before 0
+        tracker.recordPacket(0, 1002000, 0xCAFEBABEu);  // negative delta relative to 1
+        auto fb = tracker.buildFeedbackPacket(1060000, 0xCAFEBABEu, /*force=*/true);
+        CHECK(!fb.empty());
+        CHECK(fb.size() % 4 == 0);
+        CHECK((fb[0] >> 6) == 2);       // V=2
+        CHECK((fb[0] & 0x1Fu) == 15);   // FMT=15
+        CHECK(fb[1] == 205);            // PT=RTPFB
+        const uint16_t lenWords = static_cast<uint16_t>((fb[2] << 8) | fb[3]);
+        CHECK(static_cast<size_t>(lenWords + 1) * 4 == fb.size());
+        const uint32_t mediaSsrc = (uint32_t(fb[8]) << 24) | (uint32_t(fb[9]) << 16) |
+                                   (uint32_t(fb[10]) << 8) | fb[11];
+        CHECK(mediaSsrc == 0xCAFEBABEu);
+        const uint16_t baseSeq = static_cast<uint16_t>((fb[12] << 8) | fb[13]);
+        const uint16_t statusCount = static_cast<uint16_t>((fb[14] << 8) | fb[15]);
+        CHECK(baseSeq == 65534);
+        CHECK(statusCount == 4);
+        CHECK(fb[19] == 0);  // fbPktCount starts at 0
+        // Status vector chunk: T=1,S=1 (0xC000) | 65534=1, 65535=0, 0=1, 1=1
+        const uint16_t chunk = static_cast<uint16_t>((fb[20] << 8) | fb[21]);
+        CHECK((chunk & 0xC000u) == 0xC000u);
+        CHECK(((chunk >> 12) & 0x03u) == 1u);
+        CHECK(((chunk >> 10) & 0x03u) == 0u);
+        CHECK(((chunk >> 8) & 0x03u) == 1u);
+        CHECK(((chunk >> 6) & 0x03u) == 1u);
+
+        // Second packet increments fbPktCount and starts at seq 2.
+        tracker.recordPacket(2, 1120000, 0xCAFEBABEu);
+        auto fb2 = tracker.buildFeedbackPacket(1120000, 0xCAFEBABEu, /*force=*/true);
+        CHECK(!fb2.empty());
+        CHECK(static_cast<uint16_t>((fb2[12] << 8) | fb2[13]) == 2);
+        CHECK(fb2[19] == 1);
+    }
+
+    // 4. Shared TwccTracker across video + audio RtcpReporters emits TWCC (PT=205)
+    //    without suppressing RTX/audio packets, and suppresses unsolicited REMB (PT=206)
+    //    while still emitting RFC 3550 RR (PT=201).
+    {
+        auto tracker = std::make_shared<TwccTracker>();
+        RtcpReporter videoRep(90000, 20000000u);
+        RtcpReporter audioRep(48000, 0u);
+        videoRep.setPrimaryFilter(0x1111u, uint8_t(96));
+        videoRep.setTwcc(tracker, 5, /*emitFeedback=*/true);
+        audioRep.setTwcc(tracker, 3, /*emitFeedback=*/false);
+
+        std::vector<std::vector<uint8_t>> sent;
+        auto sink = [&](rtc::message_ptr m) {
+            const auto* p = reinterpret_cast<const uint8_t*>(m->data());
+            sent.emplace_back(p, p + m->size());
+        };
+
+        auto audioPkt = makeRtp1Byte(111, 1, 0x2222u, 3, 10);
+        auto videoPrimary = makeRtp1Byte(96, 1, 0x1111u, 5, 11);
+        auto videoRtx = makeRtp1Byte(97, 500, 0x3333u, 5, 12);
+
+        auto toMsg = [](const std::vector<uint8_t>& v) {
+            auto* p = reinterpret_cast<const std::byte*>(v.data());
+            return rtc::make_message(p, p + v.size(), rtc::Message::Binary);
+        };
+        rtc::message_vector amv{toMsg(audioPkt)};
+        audioRep.incoming(amv, sink);
+        rtc::message_vector vmv{toMsg(videoPrimary), toMsg(videoRtx)};
+        videoRep.incoming(vmv, sink);
+
+        bool sawTwcc = false;
+        bool sawRemb = false;
+        for (const auto& pkt : sent) {
+            if (pkt.size() >= 20 && pkt[1] == 205 && (pkt[0] & 0x1Fu) == 15) {
+                sawTwcc = true;
+                CHECK(static_cast<uint16_t>((pkt[12] << 8) | pkt[13]) == 10);
+                CHECK(static_cast<uint16_t>((pkt[14] << 8) | pkt[15]) == 3);
+            }
+            if (pkt.size() >= 12 && pkt[1] == 206) {
+                sawRemb = true;
+            }
+        }
+        CHECK(sawTwcc);
+        CHECK(!sawRemb);
+    }
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -5867,4 +6067,6 @@ void runStreamTests() {
     testGfnSessionPersistenceAndResume();
     testGfnGamepadBurstLimiterAndSeqWrap();
     testFpsPacer();
+    testAudioRtpTimeline();
+    testTwccFeedbackGeneration();
 }

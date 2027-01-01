@@ -853,6 +853,8 @@ enum class Str {
     NoInternetConnection,
     GfnResumingSession,
     GfnSessionLimitExceeded,
+    GfnResolutionNextSession,
+    MenuDescGfnResolution,
     Count
 };
 

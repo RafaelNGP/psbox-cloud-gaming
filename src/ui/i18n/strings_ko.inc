@@ -844,4 +844,6 @@ constexpr Column kKorean = {
     "인터넷에 연결되어 있지 않습니다. Wi-Fi 또는 네트워크 연결을 확인한 후 다시 시도하세요.", // NoInternetConnection
     "GeForce NOW 세션을 재개하는 중...", // GfnResumingSession
     "GeForce NOW에 이전 세션이 아직 활성 상태이거나 세션 한도에 도달했습니다(4AF1201A). 몇 분 기다리거나 다른 기기의 세션을 종료한 뒤 다시 시도해 주세요.", // GfnSessionLimitExceeded
+    "GeForce NOW: %s (다음 세션부터 적용)", // GfnResolutionNextSession
+    "GeForce NOW는 실행 시 해상도를 설정합니다. 여기서 변경하면 다음 세션에 적용됩니다", // MenuDescGfnResolution
 };

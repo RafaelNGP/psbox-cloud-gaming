@@ -783,7 +783,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 app::SettingsManager::instance().syncFrom(snapshot);
                 if (isGfnStream_) {
                     const char* resLbl = resolutionIntToGfnLabel(streamResolution_);
-                    platform::notify(std::string("GeForce NOW: ") + resLbl + " (next session)", "gfn resolution saved");
+                    platform::notify(ui::trf(ui::Str::GfnResolutionNextSession, resLbl), "gfn resolution saved");
                     break;
                 }
                 g_tierPicked = true;

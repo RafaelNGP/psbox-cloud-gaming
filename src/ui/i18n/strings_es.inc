@@ -844,4 +844,6 @@ constexpr Column kSpanish = {
     "Sin conexión a internet. Comprueba tu Wi-Fi o red e inténtalo de nuevo.", // NoInternetConnection
     "Reanudando tu sesión de GeForce NOW...", // GfnResumingSession
     "GeForce NOW indica que aún hay una sesión anterior activa o que se alcanzó el límite de sesiones (4AF1201A). Espera unos minutos o cierra la sesión en otro dispositivo e inténtalo de nuevo.", // GfnSessionLimitExceeded
+    "GeForce NOW: %s (se aplica en la próxima sesión)", // GfnResolutionNextSession
+    "GeForce NOW fija la resolución al iniciar. Cambiarla aquí se guarda para la próxima sesión", // MenuDescGfnResolution
 };

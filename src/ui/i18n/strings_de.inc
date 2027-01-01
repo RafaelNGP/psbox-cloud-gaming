@@ -844,4 +844,6 @@ constexpr Column kGerman = {
     "Keine Internetverbindung. Prüfe dein WLAN oder Netzwerk und versuche es erneut.", // NoInternetConnection
     "GeForce NOW-Sitzung wird fortgesetzt...", // GfnResumingSession
     "GeForce NOW meldet, dass noch eine vorherige Sitzung aktiv ist oder das Sitzungslimit erreicht wurde (4AF1201A). Warte ein paar Minuten oder beende die Sitzung auf einem anderen Gerät und versuche es erneut.", // GfnSessionLimitExceeded
+    "GeForce NOW: %s (gilt ab der nächsten Sitzung)", // GfnResolutionNextSession
+    "GeForce NOW legt die Auflösung beim Start fest. Änderungen hier gelten für die nächste Sitzung", // MenuDescGfnResolution
 };
