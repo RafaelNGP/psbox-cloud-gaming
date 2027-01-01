@@ -277,7 +277,7 @@ void AppUi::setAccountStatus(const AccountUiStatus& status) {
         }
     }
     if (changedProviders || prevMaster != masterTab_) {
-        rebuild(false);
+        rebuild(false, prevMaster != masterTab_);
     }
     if (loft_ && loft_->isOpened() &&
         (!gamertag_.empty() || !status.psboxDisplayName.empty() || !status.gfnDisplayName.empty())) {
@@ -559,7 +559,10 @@ AppUi::CursorSnapshot AppUi::captureCursorSnapshotLocked() const {
         snap.oldOffset = std::max(0, gridFocus_ - oldStarts[snap.oldSection]);
     }
     snap.hadRows = !rows_.empty();
+    const std::string freeWeekTitle = tr(Str::GfnShelfFreeThisWeek);
+    snap.oldFocusRow = focusRow_;
     for (size_t r = 0; r < rows_.size(); ++r) {
+        if (rows_[r].title == freeWeekTitle) snap.hadFreeThisWeek = true;
         const auto& tiles = rows_[r].tiles;
         int col = r < focusCol_.size() ? focusCol_[r] : 0;
         std::string pid = (col >= 0 && col < static_cast<int>(tiles.size()))
@@ -716,9 +719,18 @@ bool AppUi::storeUnavailableLocked(const GameTile& t) const {
     return pricesNone_.count(t.productId) && !t.playable && !isAcquired(t);
 }
 
-void AppUi::rebuild(bool keepPosition) {
+void AppUi::rebuild(bool keepPosition, bool resetRowFocus) {
     // Caller holds mutex_.
-    rebuildLocked(keepPosition, captureCursorSnapshotLocked());
+    CursorSnapshot snap = captureCursorSnapshotLocked();
+    if (resetRowFocus) {
+        snap.hadRows = false;
+        snap.keptRows.clear();
+        snap.oldRowTitle.clear();
+        snap.oldFocusRow = 0;
+        snap.oldCol = 0;
+        snap.hadFreeThisWeek = false;
+    }
+    rebuildLocked(keepPosition, std::move(snap));
 }
 
 bool AppUi::matchesMasterTabLocked(const GameTile& t) const {
@@ -930,6 +942,16 @@ void AppUi::rebuildLocked(bool keepPosition, CursorSnapshot snap) {
         if (it != rows.end() && it != rows.begin()) {
             std::rotate(rows.begin(), it, it + 1);
         }
+    }
+    const bool freeWeekJustAppearedAtTop =
+        (masterTab_ == MasterTab::GeForceNow) &&
+        !snap.hadFreeThisWeek &&
+        snap.oldFocusRow == 0 &&
+        !rows.empty() &&
+        rows[0].title == freeWeekTitle;
+    if (freeWeekJustAppearedAtTop) {
+        snap.oldRowTitle = freeWeekTitle;
+        snap.oldCol = 0;
     }
     if (!hiddenRow.tiles.empty()) rows.push_back(std::move(hiddenRow));
     setRowsLocked(std::move(rows), &snap);
@@ -1947,7 +1969,7 @@ void AppUi::setMasterTab(MasterTab mt) {
     masterTabUserPicked_ = true;
     if (mt == MasterTab::GeForceNow && tab_ == Tab::Consoles) tab_ = Tab::GamePass;
     searching_ = false;
-    rebuild(false);
+    rebuild(false, true);
     dirty_ = true;
 }
 

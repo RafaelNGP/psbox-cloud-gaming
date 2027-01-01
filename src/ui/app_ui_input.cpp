@@ -140,7 +140,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
         searching_ = false;
         browseCategoryKey_.clear();
         browseCategoryTitle_.clear();
-        rebuild(false);
+        rebuild(false, true);
         dirty_ = true;
         if (masterTab_ == MasterTab::GeForceNow && accountStatus_.gfnConnected &&
             (gfnLastAutoRefreshMs_ == 0 || (in.nowMs >= gfnLastAutoRefreshMs_ && in.nowMs - gfnLastAutoRefreshMs_ >= 300000))) {
@@ -1272,7 +1272,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
                 browseCategoryTitle_.clear();
                 searchOnKeys_ = false;
                 query_.clear();
-                rebuild(false);
+                rebuild(false, true);
                 dirty_ = true;
                 const uint64_t nowMs = platform::nowMs();
                 if (masterTab_ == MasterTab::GeForceNow && accountStatus_.gfnConnected &&

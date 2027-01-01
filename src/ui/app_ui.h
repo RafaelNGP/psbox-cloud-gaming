@@ -813,12 +813,14 @@ private:
         bool hadRows = false;
         std::map<std::string, KeptRow> keptRows;
         std::string oldRowTitle;
+        int oldFocusRow = 0;
         int oldCol = 0;
+        bool hadFreeThisWeek = false;
         std::string searchProductId;
         std::string searchTitleId;
     };
     CursorSnapshot captureCursorSnapshotLocked() const;
-    void rebuild(bool keepPosition = false);
+    void rebuild(bool keepPosition = false, bool resetRowFocus = false);
     void rebuildLocked(bool keepPosition, CursorSnapshot snap);
     bool isFreeGameLocked(const GameTile& t) const;
     void setRowsLocked(std::vector<GameRow> rows, const CursorSnapshot* snap = nullptr);

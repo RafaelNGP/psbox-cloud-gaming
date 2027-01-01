@@ -4700,6 +4700,71 @@ static void testCompact43AndExtraLargeResponsiveBounds() {
     xc::ui::setLanguage(prevLang);
 }
 
+static void testGfnFreeThisWeekTopFocus() {
+    ui::Fonts fonts;
+    fonts.load("assets/fonts");
+    ui::ImageCache images([] {});
+    ui::AppUi app(fonts, images);
+
+    auto makeTile = [](provider::ProviderKind prov, const std::string& id, const std::string& name) {
+        ui::GameTile t;
+        t.provider = prov;
+        t.productId = id;
+        t.titleId = id;
+        t.name = name;
+        t.playable = true;
+        return t;
+    };
+
+    const std::string favTitle = ui::tr(ui::Str::Favorites);
+    const std::string popTitle = ui::tr(ui::Str::GfnShelfPopular);
+    const std::string freeWeekTitle = ui::tr(ui::Str::GfnShelfFreeThisWeek);
+
+    const ui::GameRow xbFav{favTitle, {makeTile(provider::ProviderKind::XboxCloud, "XB_FAV", "Xbox Fav")}, false, false};
+    const ui::GameRow gfnFav{favTitle, {makeTile(provider::ProviderKind::GeForceNow, "gfn:1", "GFN Fav")}, false, false};
+    const ui::GameRow gfnPop{popTitle, {makeTile(provider::ProviderKind::GeForceNow, "gfn:2", "GFN Pop")}, false, false};
+    const ui::GameRow gfnFree{freeWeekTitle, {makeTile(provider::ProviderKind::GeForceNow, "gfn:3", "Payday 3")}, false, false};
+
+    ui::AccountUiStatus st;
+    st.xboxConnected = true;
+    st.xboxGamertag = "Tester";
+    st.gfnConnected = true;
+    st.gfnDisplayName = "Tester";
+    app.setAccountStatus(st);
+    app.showHome();
+    app.setMasterTab(ui::MasterTab::GeForceNow);
+    app.showTab(ui::Tab::GamePass);
+
+    // 1. User sits at top (row 0 = Favorites) before background giveaway fetch completes.
+    //    When Free This Week arrives at row 0, focus moves to row 0 (Free This Week),
+    //    NOT pushed down to row 1 (Favorites).
+    app.setRows({xbFav, gfnFav, gfnPop});
+    CHECK(app.focusDescription() == "Game Pass row 0 card 0");
+    app.setRows({xbFav, gfnFav, gfnPop, gfnFree});
+    CHECK(app.focusDescription() == "Game Pass row 0 card 0");
+
+    // 2. If user already scrolled down to Popular (row 1) before Free This Week arrives,
+    //    focus stays on Popular (now row 2) instead of jumping back to top.
+    app.setRows({xbFav, gfnFav, gfnPop});
+    app.handle(ui::NavInput{.down = true});
+    CHECK(app.focusDescription() == "Game Pass row 1 card 0");
+    app.setRows({xbFav, gfnFav, gfnPop, gfnFree});
+    CHECK(app.focusDescription() == "Game Pass row 2 card 0");
+
+    // 3. Switching from Xbox (focused on Favorites, shared title with GFN) to GeForce NOW
+    //    via setMasterTab() or R2 resets focus to row 0 (Free This Week), never row 1 (Favorites).
+    app.setMasterTab(ui::MasterTab::Xbox);
+    CHECK(app.focusDescription() == "Game Pass row 0 card 0");
+    app.setMasterTab(ui::MasterTab::GeForceNow);
+    CHECK(app.focusDescription() == "Game Pass row 0 card 0");
+
+    app.setMasterTab(ui::MasterTab::Xbox);
+    CHECK(app.focusDescription() == "Game Pass row 0 card 0");
+    app.handle(ui::NavInput{.r2 = true});
+    CHECK(app.masterTab() == ui::MasterTab::GeForceNow);
+    CHECK(app.focusDescription() == "Game Pass row 0 card 0");
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -4743,4 +4808,5 @@ void runUiTests() {
     testGfnShowAllBrowseAndOwnedIndex();
     testHideUndoWithR3();
     testCompact43AndExtraLargeResponsiveBounds();
+    testGfnFreeThisWeekTopFocus();
 }
