@@ -6227,6 +6227,98 @@ static void testTwccLargeGapBurstLoss() {
     CHECK(fb3[19] == 2);
 }
 
+static void testGfnSessionTakenOverDetection() {
+    using namespace xc::gfn;
+
+    auto makeClient = [](const std::string& deviceId) {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-takeover";
+        cfg.deviceId = deviceId;
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+        return GfnSessionClient(cfg);
+    };
+
+    // 1) Normal pause (status=4, same deviceHashId, same mediaPort) -> false
+    {
+        net::setTestTransport([](const net::Request&) {
+            net::Response r;
+            r.status = 200;
+            r.body = R"({"session":{"sessionId":"sid-t1","status":4,
+                "connectionInfo":[{"ip":"198.51.100.10","port":11022,"usage":2}],
+                "sessionRequestData":{"deviceHashId":"dev-A"}}})";
+            return r;
+        });
+        auto c = makeClient("dev-A");
+        c.attachSession("sid-t1", "", "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        CHECK(c.pollSessionStatus(err));
+        CHECK(c.mediaPort() == 11022);
+        CHECK(c.remoteDeviceId() == "dev-A");
+        CHECK(!c.isTakenOverByOtherDevice(11022));
+        c.detachSession();
+        CHECK(c.remoteDeviceId().empty());
+        net::setTestTransport({});
+    }
+
+    // 2) Different deviceHashId + status=3 -> true
+    {
+        net::setTestTransport([](const net::Request&) {
+            net::Response r;
+            r.status = 200;
+            r.body = R"({"session":{"sessionId":"sid-t2","status":3,
+                "connectionInfo":[{"ip":"198.51.100.10","port":11022,"usage":2}],
+                "sessionRequestData":{"deviceHashId":"dev-B"}}})";
+            return r;
+        });
+        auto c = makeClient("dev-A");
+        c.attachSession("sid-t2", "", "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        CHECK(c.pollSessionStatus(err));
+        CHECK(c.isTakenOverByOtherDevice(11022));
+        c.detachSession();
+        net::setTestTransport({});
+    }
+
+    // 3) Same deviceHashId + changed mediaPort (11022 -> 13150) + status=6/3 -> true
+    for (int st : {6, 3}) {
+        net::setTestTransport([st](const net::Request&) {
+            net::Response r;
+            r.status = 200;
+            r.body = "{\"session\":{\"sessionId\":\"sid-t3\",\"status\":" + std::to_string(st) +
+                     R"(,"connectionInfo":[{"ip":"198.51.100.10","port":13150,"usage":2}],
+                        "sessionRequestData":{"deviceHashId":"dev-A"}}})";
+            return r;
+        });
+        auto c = makeClient("dev-A");
+        c.attachSession("sid-t3", "", "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        CHECK(c.pollSessionStatus(err));
+        CHECK(c.mediaPort() == 13150);
+        CHECK(c.isTakenOverByOtherDevice(11022));
+        c.detachSession();
+        net::setTestTransport({});
+    }
+
+    // 4) Terminated (status=7) -> false even if deviceHashId and mediaPort differ
+    {
+        net::setTestTransport([](const net::Request&) {
+            net::Response r;
+            r.status = 200;
+            r.body = R"({"session":{"sessionId":"sid-t4","status":7,
+                "connectionInfo":[{"ip":"198.51.100.10","port":13150,"usage":2}],
+                "sessionRequestData":{"deviceHashId":"dev-B"}}})";
+            return r;
+        });
+        auto c = makeClient("dev-A");
+        c.attachSession("sid-t4", "", "https://latam-south.aby.geforcenow.nvidiagrid.net");
+        std::string err;
+        CHECK(c.pollSessionStatus(err));
+        CHECK(!c.isTakenOverByOtherDevice(11022));
+        c.detachSession();
+        net::setTestTransport({});
+    }
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -6260,4 +6352,5 @@ void runStreamTests() {
     testTwccFeedbackGeneration();
     testGfnDiscoverActiveSessions();
     testTwccLargeGapBurstLoss();
+    testGfnSessionTakenOverDetection();
 }

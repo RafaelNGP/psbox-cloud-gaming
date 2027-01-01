@@ -846,4 +846,5 @@ constexpr Column kPortugueseBR = {
     "O GeForce NOW informou que uma sessão anterior ainda está ativa ou que o limite de sessões foi atingido (4AF1201A). Aguarde alguns minutos ou encerre a sessão em outro dispositivo e tente novamente.", // GfnSessionLimitExceeded
     "GeForce NOW: %s (vale na próxima sessão)", // GfnResolutionNextSession
     "O GeForce NOW define a resolução ao iniciar. Alterar aqui salva para a próxima sessão", // MenuDescGfnResolution
+    "Sua sessão do GeForce NOW foi continuada em outro dispositivo.", // GfnSessionTakenOver
 };

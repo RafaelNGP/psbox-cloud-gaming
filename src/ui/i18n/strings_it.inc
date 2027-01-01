@@ -846,4 +846,5 @@ constexpr Column kItalian = {
     "GeForce NOW segnala che una sessione precedente è ancora attiva o che il limite di sessioni è stato raggiunto (4AF1201A). Attendi qualche minuto o chiudi la sessione su un altro dispositivo e riprova.", // GfnSessionLimitExceeded
     "GeForce NOW: %s (si applica alla prossima sessione)", // GfnResolutionNextSession
     "GeForce NOW imposta la risoluzione all'avvio. Modificarla qui la salva per la prossima sessione", // MenuDescGfnResolution
+    "La tua sessione GeForce NOW è stata ripresa su un altro dispositivo.", // GfnSessionTakenOver
 };

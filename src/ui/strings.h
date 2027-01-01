@@ -855,6 +855,7 @@ enum class Str {
     GfnSessionLimitExceeded,
     GfnResolutionNextSession,
     MenuDescGfnResolution,
+    GfnSessionTakenOver,
     Count
 };
 

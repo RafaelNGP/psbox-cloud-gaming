@@ -750,6 +750,11 @@ void GfnSessionClient::applySessionJson(const std::string& body, const std::stri
     if (const auto sid = sess["sessionId"].str(); !sid.empty()) {
         sessionId_ = sid;
     }
+    if (sess["sessionRequestData"].isObject()) {
+        if (const auto dev = sess["sessionRequestData"]["deviceHashId"].str(); !dev.empty()) {
+            remoteDeviceId_ = dev;
+        }
+    }
 
     // After allocation, the region load balancer may return an old queue
     // position. Always follow sessionControlInfo to the host that owns the queue,
@@ -1219,6 +1224,7 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
         wsHost_.clear();
         mediaIp_.clear();
         mediaPort_ = 0;
+        remoteDeviceId_.clear();
         wsUrl_.clear();
         iceServers_.clear();
     }
@@ -2254,6 +2260,7 @@ void GfnSessionClient::stopSession() {
         primaryBase = trimTrailingSlash(controlBase_.empty() ? regionalBase : controlBase_);
         sessionId_.clear();
         ready_ = false;
+        remoteDeviceId_.clear();
     }
 
     const std::string encodedSid = net::urlEncode(sid);
@@ -2318,6 +2325,7 @@ void GfnSessionClient::attachSession(const std::string& sessionId, const std::st
     iceServers_.clear();
     mediaIp_.clear();
     mediaPort_ = 0;
+    remoteDeviceId_.clear();
 }
 
 bool GfnSessionClient::claimResumeSession(const std::string& appId, std::string& err, const std::string& title) {
@@ -2496,6 +2504,7 @@ void GfnSessionClient::detachSession() {
     if (sessionId_.empty()) return;
     sessionId_.clear();
     ready_ = false;
+    remoteDeviceId_.clear();
     XC_LOGI("GFN session detached (kept active on server for resume)");
 }
 
@@ -2547,6 +2556,28 @@ std::string GfnSessionClient::activeControlBase() const {
 std::string GfnSessionClient::activeRegionalBase() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return !regionalBase_.empty() ? regionalBase_ : cfg_.streamingBaseUrl;
+}
+
+int GfnSessionClient::mediaPort() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaPort_;
+}
+
+std::string GfnSessionClient::remoteDeviceId() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return remoteDeviceId_;
+}
+
+bool GfnSessionClient::isTakenOverByOtherDevice(int prevMediaPort) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (failed_) return false;
+    const bool activeOrResuming = ready_ || sessionStatus_ == 2 || sessionStatus_ == 3 || sessionStatus_ == 6;
+    if (!activeOrResuming) return false;
+    const bool deviceChanged =
+        !remoteDeviceId_.empty() && !cfg_.deviceId.empty() && remoteDeviceId_ != cfg_.deviceId;
+    const bool mediaPortChanged =
+        prevMediaPort > 0 && mediaPort_ > 0 && mediaPort_ != prevMediaPort;
+    return deviceChanged || mediaPortChanged;
 }
 
 uint64_t gfnCurrentEpochMs() {

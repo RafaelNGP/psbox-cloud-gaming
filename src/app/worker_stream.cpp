@@ -1580,6 +1580,7 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
     bool wasQueued = false;
     (void)resumed;
     bool ranStreamCore = false;
+    int streamMediaPort = 0;
     std::string lastSavedControl = gfnSession.activeControlBase();
     int lastNotifiedPos = -1;
     int pollErrors = 0;
@@ -1636,6 +1637,7 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
             const std::string reg = gfnRegion.empty() ? gfnAm.profile().vpcId : gfnRegion;
             const std::string acctKey = gfnAm.profile().userId.empty() ? std::string("gfn") : gfnAm.profile().userId;
             ranStreamCore = true;
+            streamMediaPort = gfnSession.mediaPort();
             result = playStreamCore(gfnSession, nullptr, {}, dummyRestart, acctKey,
                                     limitSec, true, reg, tierLabel);
             failed = result.rfind("ERROR", 0) == 0;
@@ -1668,9 +1670,29 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
         result = "cancelled";
         failed = false;
     }
+    bool takenOver = false;
     const bool appExiting = g_quit.load();
-    const bool keepForRetry = ranStreamCore && failed && !gfnSession.isFailed() && !g_gameClosedOnServer;
-    if (appExiting || keepForRetry) {
+    if (!appExiting && !g_cancel && ranStreamCore && failed && !gfnSession.isFailed() && !g_gameClosedOnServer) {
+        std::string probeErr;
+        bool polled = gfnSession.pollSessionStatus(probeErr);
+        if (!polled && gfnSession.lastStatus() == 401 && !g_cancel && !g_quit && renew(true)) {
+            probeErr.clear();
+            polled = gfnSession.pollSessionStatus(probeErr);
+        }
+        if (polled && gfnSession.isTakenOverByOtherDevice(streamMediaPort)) {
+            takenOver = true;
+            result = "ERROR: " + std::string(ui::tr(ui::Str::GfnSessionTakenOver));
+            XC_LOGI("gfn: session taken over by another device (prevPort=%d newPort=%d status=%d); detaching locally",
+                    streamMediaPort, gfnSession.mediaPort(), gfnSession.sessionStatus());
+        }
+    }
+    const bool keepForRetry = ranStreamCore && failed && !gfnSession.isFailed() && !g_gameClosedOnServer && !takenOver;
+    if (takenOver) {
+        // Never DELETE the session when another device took it over, and clear the local
+        // persisted file so this device does not auto-resume and hijack it back.
+        gfn::clearPersistedGfnSession(sessionPath);
+        gfnSession.detachSession();
+    } else if (appExiting || keepForRetry) {
         persistSession();
         gfnSession.detachSession();
     } else {

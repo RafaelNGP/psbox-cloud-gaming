@@ -109,6 +109,9 @@ public:
     std::string activeRegionalBase() const;
     int sessionStatus() const { return sessionStatus_; }
     bool requiresResumeClaim() const { return sessionStatus_ >= 2 && sessionStatus_ <= 5; }
+    int mediaPort() const;
+    std::string remoteDeviceId() const;
+    bool isTakenOverByOtherDevice(int prevMediaPort) const;
 
     void updateCredentials(const auth::GfnProfile& profile);
     void setResolution(int width, int height, int fps);
@@ -192,6 +195,7 @@ private:
     } remoteInput_;
     std::string mediaIp_;
     int mediaPort_ = 0;
+    std::string remoteDeviceId_;
     std::string pendingRemoteOffer_;
     std::vector<xcloud::IceCandidate> pendingRemoteIce_;
 };
