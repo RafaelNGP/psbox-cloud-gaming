@@ -450,6 +450,12 @@ struct alignas(16) SfSlot {
     long acbTaskId = 0;
     std::string exportedWindowId;
     int64_t openedNs = 0;
+    std::atomic<int64_t> firstFeedNs{0};
+    std::atomic<int64_t> lastProgressCbMs{0};
+    std::atomic<uint32_t> progressCbCount{0};
+    std::atomic<uint32_t> framesSinceProgressCb{0};
+    int64_t flushAttemptMs = 0;
+    int loggedCallbacks = 0;
 };
 static_assert(alignof(SfSlot) >= 16, "SfSlot allocation must preserve 16-byte alignment");
 
@@ -518,6 +524,16 @@ void onStarfishCallback(int type, long long numValue, const char* strValue, void
     const std::string s = strValue ? strValue : "";
     {
         std::lock_guard<std::mutex> lk(slot->mu);
+        if (slot->loggedCallbacks < 6) {
+            ++slot->loggedCallbacks;
+            XC_LOGI("webos starfish: cb #%d type=%d num=%lld str=%s",
+                    slot->loggedCallbacks, type, numValue, s.substr(0, 120).c_str());
+        }
+        if (slot->firstFeedNs.load(std::memory_order_relaxed) != 0 && type != 18 && type != 23) {
+            slot->lastProgressCbMs.store(monoMs(), std::memory_order_release);
+            slot->progressCbCount.fetch_add(1, std::memory_order_relaxed);
+            slot->framesSinceProgressCb.store(0, std::memory_order_relaxed);
+        }
         if (type == 0) {
             // CB_FRAME_READY
             ++slot->framesReady;
@@ -569,11 +585,11 @@ std::string buildStarfishLoadPayload(int maxW, int maxH, const std::string& expo
         "\"format\":\"RAW\",\"provider\":\"psboxwebos\""
         "},"
         "\"streamQualityInfo\":true,\"streamQualityInfoNonFlushable\":true,"
-        "\"audioSync\":true,\"restartStreaming\":false,"
+        "\"audioSync\":false,\"restartStreaming\":false,"
         "\"bufferingCtrInfo\":{\"bufferMaxLevel\":0,\"bufferMinLevel\":0,\"preBufferByte\":0,"
         "\"qBufferLevelAudio\":0,\"qBufferLevelVideo\":0,"
         "\"srcBufferLevelAudio\":{\"minimum\":1,\"maximum\":32768},"
-        "\"srcBufferLevelVideo\":{\"minimum\":1,\"maximum\":1048576}}"
+        "\"srcBufferLevelVideo\":{\"minimum\":1,\"maximum\":4194304}}"
         "},"
         "\"needAudio\":false,\"queryPosition\":false,\"lowDelayMode\":true,"
         "\"transmission\":{\"contentsType\":\"WEBRTC\"},"
@@ -629,7 +645,14 @@ char starfishFeed(SfSlot& slot, const uint8_t* data, size_t len) {
     if (!slot.active.load(std::memory_order_acquire) || !slot.loadReturned.load(std::memory_order_acquire)) {
         return 'e';
     }
-    const int64_t ptsNs = std::max<int64_t>(0, monoNs() - slot.openedNs);
+    int64_t baseNs = slot.firstFeedNs.load(std::memory_order_acquire);
+    if (baseNs == 0) {
+        const int64_t nowNs = monoNs();
+        if (slot.firstFeedNs.compare_exchange_strong(baseNs, nowNs, std::memory_order_acq_rel)) {
+            baseNs = nowNs;
+        }
+    }
+    const int64_t ptsNs = std::max<int64_t>(0, monoNs() - baseNs);
     char payload[160];
     std::snprintf(payload, sizeof(payload),
                   "{\"bufferAddr\":\"%p\",\"bufferSize\":%u,\"pts\":%lld,\"esData\":1}",
@@ -1382,6 +1405,38 @@ bool HwDecoder::decode(const uint8_t* data, size_t len, uint64_t pts, Picture& o
 
         advanceAcbBinding(*st->sfSlot, st->width, st->height);
         ++st->submittedFrames;
+        const uint32_t fedSinceCb = st->sfSlot->framesSinceProgressCb.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (fedSinceCb < 10) {
+            st->sfSlot->flushAttemptMs = 0;
+        } else {
+            const uint32_t progCbs = st->sfSlot->progressCbCount.load(std::memory_order_relaxed);
+            const int64_t lastCbMs = st->sfSlot->lastProgressCbMs.load(std::memory_order_acquire);
+            const int64_t nowMs = monoMs();
+            if (progCbs >= 5 && lastCbMs > 0 && fedSinceCb >= 60 && nowMs - lastCbMs >= 4000) {
+                if (st->sfSlot->flushAttemptMs == 0) {
+                    XC_LOGW("webos starfish: silent stall detected (%u frames, %lld ms since last cb); flushing",
+                            fedSinceCb, static_cast<long long>(nowMs - lastCbMs));
+                    st->sfSlot->flushAttemptMs = nowMs;
+                    if (g_sf.flush) g_sf.flush(st->sfSlot->object);
+                    st->awaitingKey = true;
+                    st->keyframeRequested = true;
+                    out.pending = true;
+                    out.requestKeyframe = true;
+                    return false;
+                }
+                if (nowMs - st->sfSlot->flushAttemptMs >= 2500) {
+                    XC_LOGW("webos starfish: silent stall persisted after flush (%u frames); reopening pipeline",
+                            fedSinceCb);
+                    st->needsReopen = true;
+                    st->nextReopenMs = nowMs;
+                    st->awaitingKey = true;
+                    st->keyframeRequested = true;
+                    out.pending = true;
+                    out.requestKeyframe = true;
+                    return false;
+                }
+            }
+        }
     } else if (st->backend == ActiveBackend::Ndl) {
         const int64_t lockT0 = monoUs();
         std::shared_lock<std::shared_mutex> slock(g_ndlRwMutex);
@@ -1481,6 +1536,11 @@ void dispatchStarfishCallbackHook(void* self, int type, long long num, const cha
         }
         if (slot->evidenceArmed) {
             slot->intercepted.fetch_add(1, std::memory_order_relaxed);
+            if (slot->firstFeedNs.load(std::memory_order_relaxed) != 0) {
+                slot->lastProgressCbMs.store(monoMs(), std::memory_order_release);
+                slot->progressCbCount.fetch_add(1, std::memory_order_relaxed);
+                slot->framesSinceProgressCb.store(0, std::memory_order_relaxed);
+            }
         }
         ++slot->hookInflight;
     }

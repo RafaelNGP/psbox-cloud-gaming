@@ -63,7 +63,7 @@ std::atomic<bool> g_streamingMode{false};
 std::atomic<bool> g_uiFullFrame{false};
 std::atomic<int> g_streamAspect{0};
 std::atomic<int> g_safeL{0}, g_safeT{0}, g_safeR{0}, g_safeB{0};
-bool g_directSurfaceCleared = false;
+int g_directClearRemaining = 3;
 bool g_uiTexDirectUploaded = false;
 std::atomic<bool> g_dropUiTexOnPump{false};
 SDL_threadID g_mainThreadId = 0;
@@ -291,7 +291,7 @@ void present() {
         std::lock_guard<std::recursive_mutex> fl(g_frameMutex);
         std::lock_guard<std::mutex> pl(g_presentMutex);
         std::swap(g_front, g_back);
-        if (!(g_front.kind == FrameKind::DirectVideo && g_directSurfaceCleared && !g_overlay.dirty)) {
+        if (!(g_front.kind == FrameKind::DirectVideo && g_directClearRemaining <= 0 && !g_overlay.dirty)) {
             g_hasPending = true;
             notify = true;
         }
@@ -336,7 +336,7 @@ void pump() {
 
     std::lock_guard<std::mutex> pl(g_presentMutex);
     if (g_front.kind == FrameKind::DirectVideo) {
-        if (!g_directSurfaceCleared || g_overlay.dirty) {
+        if (g_directClearRemaining > 0 || g_overlay.dirty) {
             SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_NONE);
             SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 0);
             SDL_RenderClear(g_renderer);
@@ -353,12 +353,12 @@ void pump() {
             }
             g_overlay.dirty = false;
             SDL_RenderPresent(g_renderer);
-            g_directSurfaceCleared = true;
+            if (g_directClearRemaining > 0) --g_directClearRemaining;
         }
         return;
     }
 
-    g_directSurfaceCleared = false;
+    g_directClearRemaining = 3;
     SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_NONE);
 
     if (g_front.kind == FrameKind::Rgba && (g_uiTexDirectUploaded || !g_front.rgba.empty())) {
