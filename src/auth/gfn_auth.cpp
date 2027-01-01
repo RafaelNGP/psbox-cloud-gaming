@@ -523,7 +523,7 @@ bool GfnAuthManager::profileMatchesProvider(const std::string& preferredProvider
     if (!cur.empty() && cur == want) return true;
     struct Alias { const char* code; const char* alt1; const char* alt2; const char* host; };
     static constexpr Alias kAliases[] = {
-        {"NVIDIA", "NVIDIA", "", "CLOUDMATCHBETA.NVIDIAGRID.NET"},
+        {"NVIDIA", "NVIDIA-J", "", "CLOUDMATCHBETA.NVIDIAGRID.NET"},
         {"ABYA", "ABY", "", ".ABY.GEFORCENOW."},
         {"DIG", "DIGEVO", "", ".DIG.GEFORCENOW."},
         {"GKR", "GFN KOREA", "", ".GKR.GEFORCENOW."},

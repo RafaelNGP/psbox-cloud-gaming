@@ -1195,6 +1195,58 @@ static void testGfnAuthManager() {
         CHECK(am.profileMatchesProvider("AUTO"));
         CHECK(am.profileMatchesProvider("NVIDIA"));
         CHECK(!am.profileMatchesProvider("ABYA"));
+        // Regional NVIDIA alias (e.g. NVIDIA-J reported by Japan accounts in #932/#943).
+        const std::string nvjFile = "/tmp/psbox_test_gfn_nvidia_j.json";
+        std::remove(nvjFile.c_str());
+        GfnAuthManager nvjAm(nvjFile, device);
+        auto makeJwt = [](const std::string& payload) {
+            auto b64 = [](const std::string& in) {
+                static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                std::string out;
+                int val = 0, valb = -6;
+                for (unsigned char c : in) {
+                    val = (val << 8) + c;
+                    valb += 8;
+                    while (valb >= 0) {
+                        out.push_back(kTab[(val >> valb) & 0x3F]);
+                        valb -= 6;
+                    }
+                }
+                if (valb > -6) out.push_back(kTab[((val << 8) >> (valb + 8)) & 0x3F]);
+                for (char& ch : out) {
+                    if (ch == '+') ch = '-';
+                    else if (ch == '/') ch = '_';
+                }
+                return out;
+            };
+            return b64(R"({"alg":"none"})") + "." + b64(payload) + ".sig";
+        };
+        const std::string nvjIdToken = makeJwt(R"({"idp_name":"NVIDIA-J"})");
+        net::setTestTransport([&](const net::Request& req) {
+            net::Response r;
+            r.status = 200;
+            if (req.url == device.providersUrl) {
+                r.body = R"({"gfnServiceInfo":{"clientCountryCode":"JP","defaultProvider":"NVIDIA","loginPreferredProviders":["NVIDIA"],"gfnServiceEndpoints":[
+                    {"loginProviderCode":"NVIDIA","loginProvider":"NVIDIA","loginProviderDisplayName":"NVIDIA","streamingServiceUrl":"https://nv.test","idpId":"nv-direct"}
+                ]}})";
+            } else if (req.url == device.deviceUrl) {
+                r.body = R"({"user_code":"NVJ-1111","device_code":"nvj-dev","verification_uri_complete":"https://example.test/nvj","interval":1,"expires_in":30})";
+            } else if (req.url == device.tokenUrl) {
+                r.body = std::string(R"({"access_token":"nvj-access","id_token":")") + nvjIdToken + R"(","expires_in":3600})";
+            } else if (req.url == device.userInfoUrl) {
+                r.body = R"({"sub":"nvj-player"})";
+            } else {
+                r.status = 404;
+            }
+            return r;
+        });
+        CHECK(nvjAm.signIn([](const std::string&, const std::string&) {}, error, nullptr, true, "NVIDIA"));
+        CHECK(nvjAm.profile().providerName == "NVIDIA-J");
+        CHECK(nvjAm.profileMatchesProvider("NVIDIA"));
+        CHECK(nvjAm.profileMatchesProvider("AUTO"));
+        CHECK(!nvjAm.profileMatchesProvider("ABYA"));
+        CHECK(!nvjAm.profileMatchesProvider("GKR"));
+        std::remove(nvjFile.c_str());
     }
 
     // Discontinued partner DNS helpers (DIG regional fallbacks + ZAI/STR/KDD global fallback + Auto skip)

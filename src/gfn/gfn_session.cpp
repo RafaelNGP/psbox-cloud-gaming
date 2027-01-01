@@ -1194,6 +1194,7 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
     srd.set("availableSupportedControllers", std::move(ctrls));
     // CloudMatch uses the account's age for launch eligibility. Never
     // guess it or persist it in the library, settings or diagnostic log.
+    bool hasUserAge = false;
     if (!userInfoToken_.empty() && !userInfoUrl_.empty()) {
         net::Request user;
         user.url = userInfoUrl_;
@@ -1209,7 +1210,13 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
         auto data = json::parse(response.body);
         if (response.ok() && data && (*data)["age"].isNumber()) {
             const auto age = (*data)["age"].asInt(-1);
-            if (age >= 0 && age <= 130) srd.set("userAge", age);
+            if (age >= 0 && age <= 130) {
+                srd.set("userAge", age);
+                hasUserAge = true;
+            }
+        }
+        if (!hasUserAge) {
+            XC_LOGW("GFN userinfo age unavailable (http=%d)", response.status);
         }
     }
     srd.set("internalTitle", title.empty() ? json::Value{} : json::Value(title));
@@ -1264,6 +1271,9 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
     req.body = root.dump();
     req.timeoutMs = 20000;
 
+    XC_LOGI("GFN session start: app=%s host=%s tier=%d linked=%d userAge=%d",
+            appId.c_str(), hostFromBaseUrl(cfgCopy.streamingBaseUrl).c_str(),
+            static_cast<int>(cfgCopy.tier), cfgCopy.accountLinked ? 1 : 0, hasUserAge ? 1 : 0);
     net::Response r = net::perform(req);
     {
         std::lock_guard<std::mutex> lock(mutex_);

@@ -821,7 +821,7 @@ constexpr Column kPortugueseBR = {
     "Reconectando vídeo em alta taxa de bits (~3 s)...", // ResSwitchReconnectingHq
     "Ajustando fluxo de vídeo...", // ResSwitchAdjusting
     "Resolução e taxa de bits atualizadas", // ResSwitchDoneSub
-    "O GeForce NOW não conseguiu verificar o acesso a este jogo (8A910006). Vincule e sincronize sua conta da loja (Steam, Epic, Xbox ou Ubisoft) no GeForce NOW e verifique se o jogo está na sua biblioteca.", // GfnEntitlementDenied
+    "O GeForce NOW recusou o acesso a este jogo (8A910006). Verifique se seu plano GeForce NOW está ativo no provedor selecionado (Configurações > GeForce NOW) e se sua conta da loja (Steam, Epic, Xbox ou Ubisoft) está vinculada e sincronizada.", // GfnEntitlementDenied
     "O GeForce NOW bloqueou a transmissão porque sua conta ou provedor parceiro está em Modo Limitado (8A91000D). Verifique o status da sua assinatura e conta GeForce NOW em nvidia.com.", // GfnLimitedModeDenied
     "Streaming desconectado: %s", // StreamDisconnected
     "Mostrar todos", // ShowAll
