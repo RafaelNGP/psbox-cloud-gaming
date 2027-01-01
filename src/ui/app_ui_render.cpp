@@ -1187,11 +1187,12 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     bool showPlan = otherPlan || (planBadge && searching_ && tab_ == Tab::GamePass && filterPlan_ > 0 && t.friends.empty());
     bool isF2P = isFreeGameLocked(t);
     bool effectivePlayable = isEffectivePlayableLocked(t);
-    const bool isGfnBuyable = (t.provider == provider::ProviderKind::GeForceNow) && t.purchasable && !isF2P &&
-                              !gfnOwned_.count(t.productId);
+    const bool isGfnBuyable = isGfnUnownedLocked(t);
     const bool showBuyOverlay = (!effectivePlayable && !t.playable && (isF2P || t.purchasable)) || isGfnBuyable;
     // Apply cover dimming BEFORE badges/icons so store logos, KBM/gamepad icons, and price tags remain crisp!
-    if (showBuyOverlay) {
+    if (isGfnBuyable) {
+        c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 130), 10);
+    } else if (showBuyOverlay) {
         c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 70), 10);
     } else if (!effectivePlayable) {
         c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 150), 10);
@@ -1205,6 +1206,9 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         if (!drawPixelStarIcon(c, x + kCard - 24.0f, y + 24.0f, 18, rgba(50, 160, 255))) {
             drawStar(c, x + kCard - 24, y + 24, 7.5f, rgba(50, 160, 255));
         }
+    }
+    if (isGfnBuyable) {
+        drawLock(c, isWishlisted ? x + kCard - 58 : x + kCard - 34, isWishlisted ? y + 21 : y + 30);
     }
 
     // Bottom-right: clean icon-only store badge (GFN) or Xbox platform badge + input icon.
@@ -1983,6 +1987,17 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
                 metaX += pillW + 16;
                 metaW = std::max(120, metaW - pillW - 16);
             }
+            if (isGfnUnownedLocked(*focus)) {
+                const char* lockLbl = tr(isFreeGameLocked(*focus) ? Str::Free : Str::BuyBadge);
+                const int lw = std::max(96, 30 + fonts_.bold.measure(lockLbl, 14) + 14);
+                Rect lp{metaX, 253, lw, 30};
+                c.fillRect(lp, rgba(48, 36, 12, 220), 15);
+                c.strokeRect(lp, rgba(253, 224, 71, 180), 1, 15);
+                drawBag(c, lp.x + 14, lp.y + 15, rgba(253, 224, 71), 0.50f);
+                fonts_.bold.draw(c, lockLbl, lp.x + 25, fonts_.bold.centeredY(lp.y, lp.h, 14), 14, rgba(253, 224, 71));
+                metaX += lw + 14;
+                metaW = std::max(120, metaW - lw - 14);
+            }
             fonts_.regular.drawTruncated(c, meta, metaX, 256, 24, metaW, kGray);
             auto desc = fonts_.regular.wrap(focus->description, 22, kContentW - 80, 2);
             const int descStep = fonts_.scaleMetric(32);
@@ -2049,10 +2064,20 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
                 for (size_t li = 0; li < wrapped.size(); ++li)
                     fonts_.semibold.draw(c, wrapped[li], x + 12, kCardY + 24 + static_cast<int>(li) * 30, 22, kGray);
             }
-            const bool isGfnBuy43 = (t.provider == provider::ProviderKind::GeForceNow) && t.purchasable &&
-                                    !isFreeGameLocked(t) && !gfnOwned_.count(t.productId);
-            if (isGfnBuy43) c.fillRect({x, kCardY, kCard43, kCard43}, rgba(0, 0, 0, 65), 16);
+            const bool isGfnBuy43 = isGfnUnownedLocked(t);
+            if (isGfnBuy43) c.fillRect({x, kCardY, kCard43, kCard43}, rgba(0, 0, 0, 130), 16);
             if (hidden_.count(t.productId)) c.fillRect({x, kCardY, kCard43, kCard43}, rgba(0, 0, 0, 120), 16);
+            const bool isWishlisted43 = !t.productId.empty() && wishlist_.count(t.productId) > 0;
+            if (isWishlisted43) {
+                c.fillCircle(x + kCard43 - 24, kCardY + 24, 14, rgba(10, 20, 35, 230));
+                c.strokeCircle(x + kCard43 - 24, kCardY + 24, 14, 1.5f, rgba(40, 140, 255, 180));
+                if (!drawPixelStarIcon(c, x + kCard43 - 24.0f, kCardY + 24.0f, 18, rgba(50, 160, 255))) {
+                    drawStar(c, x + kCard43 - 24, kCardY + 24, 7.5f, rgba(50, 160, 255));
+                }
+            }
+            if (isGfnBuy43) {
+                drawLock(c, isWishlisted43 ? x + kCard43 - 58 : x + kCard43 - 34, isWishlisted43 ? kCardY + 21 : kCardY + 30);
+            }
             if (t.provider == provider::ProviderKind::GeForceNow) {
                 drawStoreBadge(c, x + kCard43 - 10, kCardY + kCard43 - 50, 40,
                                t.storePlatform.empty() ? "NVIDIA" : t.storePlatform, false, 255);
@@ -2061,7 +2086,9 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
             }
             if (isGfnBuy43) {
                 auto price = prices_.find(t.productId);
-                std::string label = price != prices_.end() ? price->second.now : std::string(tr(Str::BuyBadge));
+                std::string label = isFreeGameLocked(t) ? std::string(tr(Str::Free))
+                                  : price != prices_.end() ? price->second.now
+                                                           : std::string(tr(Str::BuyBadge));
                 int tw = fonts_.bold.measure(label, 14);
                 int bw = std::min(kCard43 - 76, 26 + tw + 12);
                 if (bw < 26 + tw + 12) label = fonts_.bold.fit(label, 14, bw - 30);
@@ -2123,6 +2150,18 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
                     int pillW = drawProviderPill(c, kMargin, 285, *focus, 30, static_cast<int>(255 * heroAlpha));
                     metaX += pillW + 16;
                     metaW = std::max(120, metaW - pillW - 16);
+                }
+                if (isGfnUnownedLocked(*focus)) {
+                    const int alpha = static_cast<int>(255 * heroAlpha);
+                    const char* lockLbl = tr(isFreeGameLocked(*focus) ? Str::Free : Str::BuyBadge);
+                    const int lw = std::max(96, 30 + fonts_.bold.measure(lockLbl, 14) + 14);
+                    Rect lp{metaX, 285, lw, 30};
+                    c.fillRect(lp, rgba(48, 36, 12, static_cast<int>(220 * heroAlpha)), 15);
+                    c.strokeRect(lp, rgba(253, 224, 71, static_cast<int>(180 * heroAlpha)), 1, 15);
+                    drawBag(c, lp.x + 14, lp.y + 15, rgba(253, 224, 71, alpha), 0.50f);
+                    fonts_.bold.draw(c, lockLbl, lp.x + 25, fonts_.bold.centeredY(lp.y, lp.h, 14), 14, rgba(253, 224, 71, alpha));
+                    metaX += lw + 14;
+                    metaW = std::max(120, metaW - lw - 14);
                 }
                 fonts_.regular.drawTruncated(c, meta, metaX, 288, 24, metaW, grayColor);
                 auto desc = fonts_.regular.wrap(focus->description, 22, 860, 2);
@@ -2249,8 +2288,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     const int descMaxW = compact43_ ? 880 : 880;
     // Without its hero art (games to buy, search results, or not downloaded
     // yet): the cover on the right, never another game's backdrop.
-    const bool isGfnBuyableCover = (g->provider == provider::ProviderKind::GeForceNow) && g->purchasable &&
-                                   !isFreeGameLocked(*g) && !gfnOwned_.count(g->productId);
+    const bool isGfnBuyableCover = isGfnUnownedLocked(*g);
     const Rect cover{rightEdge - kCover, 170, kCover, kCover};
     if (!drawHero(c, nowMs, g->heroUrl, true)) {
         // No hero art (yet): the cover, until the art arrives and fades in.
@@ -2379,8 +2417,7 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     bool isFreePlayer = isFreeAccountLocked();
     bool isF2P = isFreeGameLocked(*g);
     bool effectivePlayable = isEffectivePlayableLocked(*g);
-    const bool isGfnBuyable = (g->provider == provider::ProviderKind::GeForceNow) && g->purchasable && !isF2P &&
-                              !gfnOwned_.count(g->productId);
+    const bool isGfnBuyable = isGfnUnownedLocked(*g);
     // Shorter for a free or purchasable game, whose page also has the hint and Play/price below.
     int descLines = ((!effectivePlayable && !g->playable && (isF2P || g->purchasable)) || isGfnBuyable) ? 3 : 6;
     if (settings_.uiScale > 0) descLines = std::max(2, descLines - 1);
@@ -2562,6 +2599,12 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         }
         fonts_.semibold.draw(c, buyLine, margin + 36, ty, 26, kWhite);
         y = ty + 42;
+        const std::string storeDisplay = g->storePlatform.empty() ? std::string("PC") : gfnStoreDisplayName(g->storePlatform);
+        const std::string notOwnedNotice = trf(Str::GfnNotOwnedNotice, storeDisplay);
+        for (const auto& line : fonts_.regular.wrap(notOwnedNotice, 21, textMaxW, 2)) {
+            fonts_.regular.draw(c, line, margin, y, 21, rgba(253, 224, 71));
+            y += fonts_.scaleMetric(28);
+        }
 
         std::string storeUrl;
         const std::string storeTok = gfnStoreTokenLower(g->storePlatform);
@@ -2604,14 +2647,15 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
         }
     }
     const int playTextPx = isGfnBuyable ? 24 : 32;
-    const int playIconPad = isGfnBuyable ? 36 : 108;
-    int playW = std::max(isGfnBuyable ? 270 : 300, playIconPad + fonts_.semibold.measure(tr(playLabel), playTextPx) + 36);
+    const int playTextW = fonts_.semibold.measure(tr(playLabel), playTextPx);
+    int playW = isGfnBuyable ? std::max(270, 60 + playTextW + 32)
+                             : std::max(300, 108 + playTextW + 36);
     const int playH = isGfnBuyable ? 64 : 76;
     const int playY = std::min(std::max(y + 24, isGfnBuyable ? 680 : 620), kH - 108 - playH);
     Rect play{margin, playY, playW, playH};
     playRect_ = play;
     if (isGfnBuyable) {
-        // Muted neutral button (NOT bright green "Play") for users who already own it on an unsynced PC store.
+        // Muted neutral button with padlock (NOT bright green "Play") for users who already own it on an unsynced PC store.
         if (playFocused) {
             c.strokeRect({play.x - 6, play.y - 6, play.w + 12, play.h + 12}, kWhite, 3, 38);
             c.fillRect(play, rgba(55, 62, 72, 235), 32);
@@ -2619,8 +2663,10 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
             c.fillRect(play, rgba(36, 40, 48, 210), 32);
             c.strokeRect(play, rgba(255, 255, 255, 75), 1, 32);
         }
-        int tw = fonts_.semibold.measure(tr(playLabel), playTextPx);
-        fonts_.semibold.draw(c, tr(playLabel), play.x + (play.w - tw) / 2,
+        const int contentW = 24 + 14 + playTextW;
+        const int startX = play.x + (play.w - contentW) / 2;
+        drawLock(c, startX + 12, play.y + play.h / 2 - 4);
+        fonts_.semibold.draw(c, tr(playLabel), startX + 24 + 14,
                              fonts_.semibold.centeredY(play.y, play.h, playTextPx), playTextPx, kWhite);
     } else {
         if (playFocused) {
@@ -3203,6 +3249,41 @@ void AppUi::drawQuitPrompt(Canvas& c) {
     drawHints(c, {{kIconCross, tr(Str::Select)}, {kIconCircle, tr(Str::Cancel)}});
 }
 
+void AppUi::drawGfnUnownedConfirmModal(Canvas& c) {
+    const int kPanelW = compact43_ ? 1020 : 1120;
+    const std::string storeDisplay = detail_.storePlatform.empty() ? std::string("PC") : gfnStoreDisplayName(detail_.storePlatform);
+    const std::string body = trf(Str::GfnUnownedLaunchBody, detail_.name, storeDisplay);
+    auto lines = fonts_.regular.wrap(body, 25, kPanelW - 112, 6);
+    const int bodyH = static_cast<int>(lines.size()) * 36;
+    const int kPanelH = std::max(340, 128 + bodyH + 148);
+    Rect panel = drawModal(c, kPanelW, kPanelH, tr(Str::GfnUnownedLaunchTitle));
+    gfnUnownedConfirmPanelRect_ = panel;
+
+    int y = panel.y + 124;
+    for (const auto& line : lines) {
+        fonts_.regular.draw(c, line, panel.x + 56, y, 25, kGray);
+        y += 36;
+    }
+
+    constexpr int kBtnW = 320, kBtnH = 68, kBtnGap = 28;
+    const int totalW = 2 * kBtnW + kBtnGap;
+    const int startX = panel.x + (panel.w - totalW) / 2;
+    const int btnY = panel.y + panel.h - kBtnH - 44;
+    const char* labels[2] = {tr(Str::GfnUnownedLaunchConfirm), tr(Str::Cancel)};
+    for (int i = 0; i < 2; ++i) {
+        Rect b{startX + i * (kBtnW + kBtnGap), btnY, kBtnW, kBtnH};
+        gfnUnownedConfirmBtnRects_[i] = b;
+        const bool on = (i == gfnUnownedConfirmFocus_);
+        c.fillRect(b, on ? kWhite : rgba(255, 255, 255, 30), 14);
+        const int bPx = fitFontPx(fonts_.semibold, labels[i], 26, 16, b.w - 28);
+        const std::string lbl = fonts_.semibold.fit(labels[i], bPx, b.w - 28);
+        fonts_.semibold.draw(c, lbl, b.x + (b.w - fonts_.semibold.measure(lbl, bPx)) / 2,
+                             fonts_.semibold.centeredY(b.y, b.h, bPx), bPx, on ? kBg : kWhite);
+    }
+    c.fillRect({0, kH - 80, kW, 80}, kBg);  // its own hints over drawModal's
+    drawHints(c, {{kIconCross, tr(Str::Select)}, {kIconCircle, tr(Str::Cancel)}});
+}
+
 void AppUi::drawUpdatePrompt(Canvas& c) {
     c.fillRect({0, 0, kW, kH}, rgba(0, 0, 0, 160));
     constexpr int kPanelW = 960, kPanelH = 340, kButtonW = 260, kButtonH = 72;
@@ -3500,6 +3581,7 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
             drawDetails(c, nowMs);
             if (gameSettingsOpen_) drawGameSettings(c);
             if (achievementsOpen_) drawAchievementsModal(c, nowMs);
+            if (gfnUnownedConfirmOpen_) drawGfnUnownedConfirmModal(c);
             break;
         case Screen::Launching: drawLaunching(c, nowMs); break;
         case Screen::Error: drawError(c); break;

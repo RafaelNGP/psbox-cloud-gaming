@@ -282,7 +282,8 @@ void AppUi::runSearch(bool keepPosition, const std::string* focusedPidOverride,
         } else {
             resultFocus_ = std::min(oldFocus, static_cast<int>(results_.size()) - 1);
         }
-        resultScroll_.target = gridTarget(resultFocus_, kResultCols);
+        const int resultCols = compact43_ ? 2 : kResultCols;
+        resultScroll_.target = gridTarget(resultFocus_, resultCols);
         resultScroll_.value = oldScrollVal;
     } else {
         resultFocus_ = 0;

@@ -3941,6 +3941,46 @@ static void testGlobalVibrationSuppression() {
     CHECK(vibrationEnabled() == prevVib);
 }
 
+static void testTypingNavKeyFilter() {
+    using namespace xc::input;
+    // Navigation keys stay allowed while typing in Search.
+    CHECK(isTypingNavKey(0x09));  // Tab
+    CHECK(isTypingNavKey(0x1B));  // Esc
+    CHECK(isTypingNavKey(0x21));  // PgUp
+    CHECK(isTypingNavKey(0x22));  // PgDn
+    CHECK(isTypingNavKey(0x25));  // Left
+    CHECK(isTypingNavKey(0x26));  // Up
+    CHECK(isTypingNavKey(0x27));  // Right
+    CHECK(isTypingNavKey(0x28));  // Down
+
+    // Text/shortcut keys must NOT pass through as gamepad buttons during typing.
+    CHECK(!isTypingNavKey('W'));
+    CHECK(!isTypingNavKey('A'));
+    CHECK(!isTypingNavKey('S'));
+    CHECK(!isTypingNavKey('D'));
+    CHECK(!isTypingNavKey('F'));
+    CHECK(!isTypingNavKey('Q'));
+    CHECK(!isTypingNavKey('E'));
+    CHECK(!isTypingNavKey(0x0D));  // Enter
+    CHECK(!isTypingNavKey(0x20));  // Space
+    CHECK(!isTypingNavKey(0x08));  // Backspace
+    CHECK(!isTypingNavKey(0x2E));  // Delete
+
+    std::vector<uint8_t> searchKeys = {
+        0x09, 0x1B, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28,
+        'W', 'A', 'S', 'D', 'F', 'Q', 'E', 0x0D, 0x20, 0x08, 0x2E
+    };
+    filterTypingNavKeys(searchKeys, false);
+    const std::vector<uint8_t> expectSearch = {0x09, 0x1B, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28};
+    CHECK(searchKeys == expectSearch);
+
+    // Modal OSK typing only keeps Esc (0x1B).
+    std::vector<uint8_t> modalKeys = {0x09, 0x1B, 0x25, 0x26, 0x27, 0x28, 'A', 0x0D};
+    filterTypingNavKeys(modalKeys, true);
+    const std::vector<uint8_t> expectModal = {0x1B};
+    CHECK(modalKeys == expectModal);
+}
+
 void runInputTests() {
     testControllerTuning();
     testHidMouseParser();
@@ -3977,4 +4017,5 @@ void runInputTests() {
     testTouchDirtyFlagLifecycle();
     testPillar2Ps5UsbControllerExpansion();
     testGlobalVibrationSuppression();
+    testTypingNavKeyFilter();
 }

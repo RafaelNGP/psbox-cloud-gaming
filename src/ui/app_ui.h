@@ -823,6 +823,7 @@ private:
     void rebuild(bool keepPosition = false, bool resetRowFocus = false);
     void rebuildLocked(bool keepPosition, CursorSnapshot snap);
     bool isFreeGameLocked(const GameTile& t) const;
+    bool isGfnUnownedLocked(const GameTile& t) const;
     void setRowsLocked(std::vector<GameRow> rows, const CursorSnapshot* snap = nullptr);
     // Hides / shows a game; fills `ev` so the app saves it.
     void toggleHidden(const GameTile& tile, UiEvent& ev);
@@ -895,6 +896,7 @@ private:
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);
     void drawRemoveTrophiesConfirmModal(Canvas& c);
+    void drawGfnUnownedConfirmModal(Canvas& c);
     void openAchievements();
     void drawAchievementsModal(Canvas& c, uint64_t nowMs);
     // A modal panel over Settings with its title; returns its rectangle.
@@ -1189,6 +1191,10 @@ private:
     std::string resolveActiveXboxTitleIdLocked();
     int detailButtonFocus_ = 0;  // 0 = Play / Claim, 1 = Achievements
     Rect playRect_{}, achRect_{}, claimRect_{};
+    bool gfnUnownedConfirmOpen_ = false;
+    int gfnUnownedConfirmFocus_ = 1;  // 0 = Launch anyway, 1 = Cancel (safe default)
+    mutable Rect gfnUnownedConfirmPanelRect_{};
+    mutable Rect gfnUnownedConfirmBtnRects_[2]{};
     std::string webUrl_;
     float mouseCursorX_ = 960.0f;
     float mouseCursorY_ = 540.0f;

@@ -847,4 +847,8 @@ constexpr Column kPortugueseBR = {
     "GeForce NOW: %s (vale na próxima sessão)", // GfnResolutionNextSession
     "O GeForce NOW define a resolução ao iniciar. Alterar aqui salva para a próxima sessão", // MenuDescGfnResolution
     "Sua sessão do GeForce NOW foi continuada em outro dispositivo.", // GfnSessionTakenOver
+    "Não detectado na sua biblioteca • Requer possuir o jogo em %s", // GfnNotOwnedNotice
+    "Jogo não detectado na sua conta", // GfnUnownedLaunchTitle
+    "%s não foi encontrado na sua biblioteca sincronizada em %s. O GeForce NOW exige possuir o jogo nessa loja para rodar. Continue apenas se você já tiver o jogo em uma conta não sincronizada.", // GfnUnownedLaunchBody
+    "Abrir mesmo assim", // GfnUnownedLaunchConfirm
 };

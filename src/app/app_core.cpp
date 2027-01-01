@@ -2801,11 +2801,14 @@ bool Core::frame() {
         swallowedKeys.push_back(uint8_t{0x0D});
     }
     if (typing) {
-        static constexpr uint8_t kStillNavigate[] = {0x09, 0x1B, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28};
         for (uint8_t vk : kbm.held)
-            if (std::find(std::begin(kStillNavigate), std::end(kStillNavigate), vk) == std::end(kStillNavigate) &&
+            if (!input::isTypingNavKey(vk) &&
                 std::find(swallowedKeys.begin(), swallowedKeys.end(), vk) == swallowedKeys.end())
                 swallowedKeys.push_back(vk);
+        for (const auto& k : kbm.keys)
+            if (k.pressed && !input::isTypingNavKey(k.vk) &&
+                std::find(swallowedKeys.begin(), swallowedKeys.end(), k.vk) == swallowedKeys.end())
+                swallowedKeys.push_back(k.vk);
     }
     bool escPressed = false;
     bool shiftHeld = false;
@@ -2829,12 +2832,10 @@ bool Core::frame() {
             }
         }
         if (shell::caps().window && typing && g_ui->screen() != ui::Screen::Loft) {
-            if (modalTyping && !modalConfirmedByText) {
-                navKeys.erase(std::remove_if(navKeys.begin(), navKeys.end(),
-                                             [](uint8_t vk) { return vk != uint8_t{0x1B}; }),
-                              navKeys.end());
-            } else {
+            if (modalConfirmedByText) {
                 navKeys.clear();
+            } else {
+                input::filterTypingNavKeys(navKeys, modalTyping);
             }
         } else if (shell::caps().window &&
                    (inGame || (g_ui->screen() != ui::Screen::Home && g_ui->screen() != ui::Screen::Error))) {

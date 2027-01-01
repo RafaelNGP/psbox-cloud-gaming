@@ -856,6 +856,10 @@ enum class Str {
     GfnResolutionNextSession,
     MenuDescGfnResolution,
     GfnSessionTakenOver,
+    GfnNotOwnedNotice,
+    GfnUnownedLaunchTitle,
+    GfnUnownedLaunchBody,
+    GfnUnownedLaunchConfirm,
     Count
 };
 

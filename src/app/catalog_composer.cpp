@@ -184,6 +184,30 @@ bool tileHasXboxStoreVariant(const ui::GameTile& t) {
     return false;
 }
 
+std::set<std::string> collectXboxOwnedTitles(const Library& xbox) {
+    std::set<std::string> out;
+    for (const auto& xt : xbox.owned()) {
+        std::string norm = foldTitleForCrossMatch(xt.name);
+        if (!norm.empty()) out.insert(std::move(norm));
+    }
+    return out;
+}
+
+void promoteXboxCrossOwnedTile(ui::GameTile& gt, const std::set<std::string>& xboxOwnedTitles) {
+    if (xboxOwnedTitles.empty() || gt.provider != provider::ProviderKind::GeForceNow) return;
+    if (!gt.purchasable || !tileHasXboxStoreVariant(gt)) return;
+    if (xboxOwnedTitles.count(foldTitleForCrossMatch(gt.name)) == 0) return;
+    gt.purchasable = false;
+    for (auto& v : gt.storeVariants) {
+        if (isXboxStoreName(v.store)) {
+            v.owned = true;
+            gt.titleId = v.appId;
+            gt.storePlatform = v.store;
+            break;
+        }
+    }
+}
+
 }  // namespace
 
 CatalogComposer::CatalogComposer(const Library* xbox,
@@ -243,6 +267,14 @@ std::vector<ui::GameRow> CatalogComposer::rows() const {
 
     std::vector<ui::GameRow> out = xbox_->rows();
     std::vector<ui::GameRow> gfnRows = localizedGfnRows(*gfn_);
+    const std::set<std::string> xboxOwnedTitles = collectXboxOwnedTitles(*xbox_);
+    if (!xboxOwnedTitles.empty()) {
+        for (auto& gRow : gfnRows) {
+            for (auto& gt : gRow.tiles) {
+                promoteXboxCrossOwnedTile(gt, xboxOwnedTitles);
+            }
+        }
+    }
 
     for (auto& gRow : gfnRows) {
         if (isFreeThisWeekRowTitle(gRow.title)) {
@@ -291,11 +323,7 @@ std::vector<ui::GameTile> CatalogComposer::owned() const {
     if (!useXbox && useGfn) return gfn_->owned();
 
     std::vector<ui::GameTile> out = xbox_->owned();
-    std::set<std::string> xboxOwnedTitles;
-    for (const auto& xt : out) {
-        std::string norm = foldTitleForCrossMatch(xt.name);
-        if (!norm.empty()) xboxOwnedTitles.insert(std::move(norm));
-    }
+    const std::set<std::string> xboxOwnedTitles = collectXboxOwnedTitles(*xbox_);
     appendDedupedTiles(out, gfn_->owned());
     // Cross-promote Xbox-owned games that also have an Xbox storefront variant in GeForce NOW.
     // Scan GfnGame metadata directly before constructing GameTiles to avoid materializing 6,500+
@@ -334,11 +362,7 @@ std::vector<ui::GameTile> CatalogComposer::purchasable() const {
     if (!useXbox && useGfn) return gfn_->purchasable();
 
     std::vector<ui::GameTile> out = xbox_->purchasable();
-    std::set<std::string> xboxOwnedTitles;
-    for (const auto& xt : xbox_->owned()) {
-        std::string norm = foldTitleForCrossMatch(xt.name);
-        if (!norm.empty()) xboxOwnedTitles.insert(std::move(norm));
-    }
+    const std::set<std::string> xboxOwnedTitles = collectXboxOwnedTitles(*xbox_);
     std::vector<ui::GameTile> gfnPurch = gfn_->purchasable();
     if (!xboxOwnedTitles.empty()) {
         std::erase_if(gfnPurch, [&](const ui::GameTile& gt) {
@@ -358,7 +382,12 @@ std::vector<ui::GameTile> CatalogComposer::gamePassSearchPool() const {
     if (!useXbox && useGfn) return gfn_->searchPool();
 
     std::vector<ui::GameTile> out = xbox_->gamePassSearchPool();
-    appendDedupedTiles(out, gfn_->searchPool());
+    std::vector<ui::GameTile> gfnPool = gfn_->searchPool();
+    const std::set<std::string> xboxOwnedTitles = collectXboxOwnedTitles(*xbox_);
+    if (!xboxOwnedTitles.empty()) {
+        for (auto& gt : gfnPool) promoteXboxCrossOwnedTile(gt, xboxOwnedTitles);
+    }
+    appendDedupedTiles(out, std::move(gfnPool));
     return out;
 }
 
@@ -370,7 +399,12 @@ std::vector<ui::GameTile> CatalogComposer::librarySearchPool(bool includeGfn) co
     if (!useXbox && useGfn) return gfn_->searchPool();
 
     std::vector<ui::GameTile> out = xbox_->librarySearchPool();
-    appendDedupedTiles(out, gfn_->searchPool());
+    std::vector<ui::GameTile> gfnPool = gfn_->searchPool();
+    const std::set<std::string> xboxOwnedTitles = collectXboxOwnedTitles(*xbox_);
+    if (!xboxOwnedTitles.empty()) {
+        for (auto& gt : gfnPool) promoteXboxCrossOwnedTile(gt, xboxOwnedTitles);
+    }
+    appendDedupedTiles(out, std::move(gfnPool));
     return out;
 }
 
@@ -379,7 +413,11 @@ ui::GameTile CatalogComposer::tile(const std::string& productId, const std::stri
     const bool useGfn = hasGfn();
 
     if (gfn::isGfnProductId(productId)) {
-        if (useGfn) return gfn_->tile(productId, titleId);
+        if (useGfn) {
+            ui::GameTile gt = gfn_->tile(productId, titleId);
+            if (useXbox) promoteXboxCrossOwnedTile(gt, collectXboxOwnedTitles(*xbox_));
+            return gt;
+        }
         ui::GameTile t;
         t.provider = provider::ProviderKind::GeForceNow;
         t.productId = productId;
@@ -400,13 +438,17 @@ ui::GameTile CatalogComposer::tile(const std::string& productId, const std::stri
         if (productId.empty() && !titleId.empty() && gfn_->findGame({}, titleId) != nullptr) {
             ui::GameTile xt = xbox_->tile(productId, titleId);
             if (xt.name.empty() || xt.name == titleId) {
-                return gfn_->tile(productId, titleId);
+                ui::GameTile gt = gfn_->tile(productId, titleId);
+                promoteXboxCrossOwnedTile(gt, collectXboxOwnedTitles(*xbox_));
+                return gt;
             }
             return xt;
         }
         ui::GameTile xt = xbox_->tile(productId, titleId);
         if (xt.name.empty() && gfn_->findGame(productId, titleId) != nullptr) {
-            return gfn_->tile(productId, titleId);
+            ui::GameTile gt = gfn_->tile(productId, titleId);
+            promoteXboxCrossOwnedTile(gt, collectXboxOwnedTitles(*xbox_));
+            return gt;
         }
         return xt;
     }

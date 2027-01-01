@@ -2617,7 +2617,8 @@ static void testMultiProviderM4Ui() {
         CHECK(ev.action == ui::Action::Play);
         CHECK(ev.game.productId == "gfn:2001");
 
-        // P1: Non-F2P PC-store GFN game (playable=true, purchasable=true) renders Play + store pill and launches
+        // P1: Non-F2P PC-store GFN game (playable=true, purchasable=true) shows padlock + dimming on card,
+        // requires confirmation modal before launch (safe Cancel default), and allows 1-click launch once marked owned.
         ui::GameTile gfnPcStore;
         gfnPcStore.productId = "gfn:2004";
         gfnPcStore.titleId = "7001";
@@ -2628,11 +2629,177 @@ static void testMultiProviderM4Ui() {
         gfnPcStore.purchasable = true;
         gfnPcStore.provider = provider::ProviderKind::GeForceNow;
         CHECK(app.isEffectivePlayable(gfnPcStore));
+
+        // Card visual check: unowned GFN card draws bright padlock pixels top-right & dims cover more than owned GFN card.
+        {
+            ui::GameTile gfnOwnedCard = gfnPcStore;
+            gfnOwnedCard.productId = "gfn:2005";
+            gfnOwnedCard.purchasable = false;
+            ui::GameRow row;
+            row.title = "GeForce NOW";
+            row.tiles = {gfnPcStore, gfnOwnedCard};
+            app.setRows({row});
+            app.showHome();
+            ui::Canvas cHome(1920, 1080);
+            app.render(cHome, 1025);
+            // Measure bright white padlock pixels in top-right corner of card 0 (unowned) vs card 1 (owned).
+            // Focused row renders cards starting at x=kMargin(96), pitch=264, card=240.
+            auto countBright = [&](int x0, int y0, int w, int h) {
+                int n = 0;
+                for (int yy = y0; yy < y0 + h; ++yy) {
+                    for (int xx = x0; xx < x0 + w; ++xx) {
+                        uint32_t px = cHome.data()[static_cast<size_t>(yy) * 1920 + static_cast<size_t>(xx)];
+                        int r = (px >> 16) & 0xff, g = (px >> 8) & 0xff, b = px & 0xff;
+                        if (r > 200 && g > 200 && b > 200) ++n;
+                    }
+                }
+                return n;
+            };
+            // Check across the row card top band to be resilient to row vertical animation/focus offset
+            int lockBrightUnowned = 0, lockBrightOwned = 0;
+            for (int ry = 460; ry < 640; ++ry) {
+                int n0 = countBright(96 + 240 - 50, ry, 34, 1);
+                int n1 = countBright(96 + 264 + 240 - 50, ry, 34, 1);
+                lockBrightUnowned += n0;
+                lockBrightOwned += n1;
+            }
+            CHECK(lockBrightUnowned > lockBrightOwned + 150);
+        }
+
         app.showDetails(gfnPcStore);
         app.render(canvas, 1030);
+
+        // First accept opens the confirmation modal (does NOT launch immediately)
         accept.nowMs = 1040;
+        const auto openModalEv = app.handle(accept);
+        CHECK(openModalEv.action == ui::Action::None);
+
+        // Render modal in 16:9 and compact 4:3
+        app.render(canvas, 1045);
+        app.setCompact43(true);
+        app.render(canvas, 1046);
+        app.setCompact43(false);
+
+        // Immediate second accept hits the safe Cancel default
+        accept.nowMs = 1050;
+        const auto cancelEv = app.handle(accept);
+        CHECK(cancelEv.action == ui::Action::None);
+
+        // Open modal again, move left to "Launch anyway", accept -> emits Play
+        accept.nowMs = 1060;
+        CHECK(app.handle(accept).action == ui::Action::None);
+        ui::NavInput left{};
+        left.left = true;
+        left.nowMs = 1065;
+        app.handle(left);
+        accept.nowMs = 1070;
         const auto pcPlay = app.handle(accept);
         CHECK(pcPlay.action == ui::Action::Play && pcPlay.game.productId == "gfn:2004");
+
+        // Mark owned via the "+ My games" toggle button (ownFocusIdx=1 when single store) -> 1-click launch without modal
+        ui::NavInput right{};
+        right.right = true;
+        right.nowMs = 1075;
+        app.handle(right);
+        accept.nowMs = 1080;
+        const auto markOwnedEv = app.handle(accept);
+        CHECK(markOwnedEv.action == ui::Action::PrefsChanged);
+        left.nowMs = 1085;
+        app.handle(left);
+        accept.nowMs = 1090;
+        const auto ownedPlay = app.handle(accept);
+        CHECK(ownedPlay.action == ui::Action::Play && ownedPlay.game.productId == "gfn:2004");
+
+        // Unclaimed "Free This Week" GFN giveaway (freeInStore=true, freeToPlay=false, purchasable=true)
+        // MUST show padlock and require confirmation modal (not 1-click green Play).
+        ui::GameTile gfnGiveaway;
+        gfnGiveaway.productId = "gfn:2099";
+        gfnGiveaway.titleId = "7099";
+        gfnGiveaway.providerGameId = "2099";
+        gfnGiveaway.name = "Weekly Giveaway Test";
+        gfnGiveaway.storePlatform = "EPIC";
+        gfnGiveaway.playable = true;
+        gfnGiveaway.purchasable = true;
+        gfnGiveaway.freeToPlay = false;
+        gfnGiveaway.freeInStore = true;
+        gfnGiveaway.provider = provider::ProviderKind::GeForceNow;
+        app.showDetails(gfnGiveaway);
+        app.render(canvas, 1100);
+        accept.nowMs = 1105;
+        CHECK(app.handle(accept).action == ui::Action::None);  // opens confirmation modal
+
+        // compact43 drawHome43() MUST draw bright padlock pixels on unowned GFN card vs owned card.
+        {
+            ui::GameTile gfnOwned43 = gfnPcStore;
+            gfnOwned43.productId = "gfn:2009";
+            gfnOwned43.purchasable = false;
+            ui::GameTile gfnUnowned43 = gfnPcStore;
+            gfnUnowned43.productId = "gfn:2008";
+            gfnUnowned43.purchasable = true;
+            ui::GameRow r43;
+            r43.title = "GeForce NOW";
+            r43.tiles = {gfnUnowned43, gfnOwned43};
+            app.setRows({r43});
+            app.setCompact43(true);
+            app.showHome();
+            ui::Canvas c43(1920, 1080);
+            app.render(c43, 1120);
+            app.setCompact43(false);
+            // Card 0 x=286, w=316, y=520; Card 1 x=630, w=316, y=520; lock at (x+316-34, 520+30).
+            auto brightIn = [&](int x0, int y0, int w, int h) {
+                int cnt = 0;
+                for (int yy = y0; yy < y0 + h; ++yy) {
+                    for (int xx = x0; xx < x0 + w; ++xx) {
+                        uint32_t px = c43.data()[static_cast<size_t>(yy) * 1920 + static_cast<size_t>(xx)];
+                        if ((px & 0xff) > 200 && ((px >> 8) & 0xff) > 200 && ((px >> 16) & 0xff) > 200) ++cnt;
+                    }
+                }
+                return cnt;
+            };
+            const int bUnowned = brightIn(286 + 316 - 50, 520 + 14, 34, 40);
+            const int bOwned = brightIn(630 + 316 - 50, 520 + 14, 34, 40);
+            CHECK(bUnowned > bOwned + 150);
+        }
+
+        // Multi-store GFN game: owned on UPLAY, unowned on STEAM. Switching to STEAM and triggering
+        // setRows() / refreshDetail() must keep STEAM locked (requiring confirmation modal).
+        {
+            ui::GameTile multiOwned;
+            multiOwned.productId = "gfn:3010";
+            multiOwned.titleId = "30101";
+            multiOwned.providerGameId = "3010";
+            multiOwned.name = "Multi Store Test";
+            multiOwned.storePlatform = "UPLAY";
+            multiOwned.playable = true;
+            multiOwned.purchasable = false;
+            multiOwned.provider = provider::ProviderKind::GeForceNow;
+            multiOwned.storeVariants = {
+                {"30101", "UPLAY", true, false, ""},
+                {"30102", "STEAM", false, false, ""},
+            };
+            ui::GameRow mr;
+            mr.title = "GeForce NOW";
+            mr.tiles = {multiOwned};
+            app.setCatalogState({mr}, {multiOwned}, {}, true, false, {multiOwned}, {});
+            app.showDetails(multiOwned);
+            app.render(canvas, 1140);
+            // Focus store variant selector (idx 1) and cycle UPLAY -> STEAM
+            right.nowMs = 1145;
+            app.handle(right);
+            accept.nowMs = 1150;
+            app.handle(accept);
+            CHECK(app.detailTile().storePlatform == "STEAM");
+            CHECK(app.detailTile().purchasable);
+            // Trigger background catalog refresh (calls refreshDetail())
+            app.setRows({mr});
+            CHECK(app.detailTile().storePlatform == "STEAM");
+            CHECK(app.detailTile().purchasable);
+            // Return to primary button (idx 0) and confirm modal opens instead of instant Play
+            left.nowMs = 1155;
+            app.handle(left);
+            accept.nowMs = 1160;
+            CHECK(app.handle(accept).action == ui::Action::None);
+        }
     }
     ui::setLanguage(prevLang);
 }
@@ -4765,6 +4932,75 @@ static void testGfnFreeThisWeekTopFocus() {
     CHECK(app.focusDescription() == "Game Pass row 0 card 0");
 }
 
+static void testSearchMouseHoverWheelAndFocus() {
+    using namespace xc::ui;
+    Fonts fonts{};
+    ImageCache images([] {});
+    AppUi app(fonts, images);
+    UiCaps caps{};
+    caps.desktopWindow = true;
+    app.setCaps(caps);
+
+    std::vector<GameTile> pool;
+    pool.reserve(24);
+    for (int i = 0; i < 24; ++i) {
+        GameTile t;
+        t.provider = provider::ProviderKind::XboxCloud;
+        t.productId = "P_SRCH_" + (i < 10 ? std::string("0") : std::string("")) + std::to_string(i);
+        t.titleId = "T_SRCH_" + std::to_string(i);
+        t.name = "Search Game " + (i < 10 ? std::string("0") : std::string("")) + std::to_string(i);
+        t.playable = true;
+        pool.push_back(std::move(t));
+    }
+    GameRow row;
+    row.title = "All";
+    row.tiles = pool;
+    app.setCatalogState({row}, {}, {}, true, false, pool, {}, false, 0, 0);
+    app.showHome();
+    app.setSearchQuery("Search");
+    CHECK(app.isSearchOnKeys());
+    CHECK(app.wantsTextInput());
+    CHECK(app.searchResults(30).size() == 24);
+
+    // 1. Hovering result card #1 (kResultsX + kCardPitch + 40, kGridTop + 40)
+    //    moves focus out of typing mode and turns wantsTextInput() off.
+    app.onMouseMove(760.0f + 264.0f + 40.0f, 236.0f + 40.0f);
+    CHECK(!app.isSearchOnKeys());
+    CHECK(!app.wantsTextInput());
+    CHECK(app.searchResultFocus() == 1);
+
+    // 2. Hovering virtual keyboard while NOT focused on keys must NOT hijack typing mode.
+    app.onMouseMove(96.0f + 45.0f, 262.0f + 31.0f);
+    CHECK(!app.isSearchOnKeys());
+    CHECK(!app.wantsTextInput());
+    CHECK(app.searchResultFocus() == 1);
+
+    // 3. Clicking a filter chip keeps wantsTextInput() false (keyRow_ > kKeyRows),
+    //    even after closing its dropdown; clicking the query box resets keyRow_ = 0
+    //    and re-enables wantsTextInput().
+    app.onMouseDown(96.0f + 40.0f, 774.0f + 24.0f, 1);
+    CHECK(!app.wantsTextInput());
+    app.handle(NavInput{.back = true});  // closes dropdown, stays on filter chip row
+    CHECK(!app.wantsTextInput());
+    app.onMouseDown(96.0f + 100.0f, 140.0f + 38.0f, 1);
+    CHECK(app.isSearchOnKeys());
+    CHECK(app.wantsTextInput());
+
+    // 4. Mouse wheel scrolls Search results grid: after scrolling down by 2 notches (280 px)
+    //    and stepping animations, clicking the top-left slot hits row 1 (card #4).
+    Canvas c(1920, 1080);
+    app.render(c, 100);
+    app.onMouseWheel(0.0f, -2.0f);
+    for (uint64_t t = 116; t <= 1200; t += 16) {
+        app.render(c, t);
+    }
+    app.onMouseMove(760.0f + 40.0f, 236.0f + 40.0f);
+    CHECK(!app.isSearchOnKeys());
+    CHECK(app.searchResultFocus() == 4);
+    app.onMouseDown(760.0f + 40.0f, 236.0f + 40.0f, 1);
+    CHECK(app.detailWanted(1250) == "P_SRCH_04");
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -4778,6 +5014,7 @@ void runUiTests() {
     testVisibleSettingsRows();
     testPadGlyphs();
     testDesktopSearchAndTextInput();
+    testSearchMouseHoverWheelAndFocus();
     testM3PlatformAndBitrateUi();
     testM4DebugNoticesExterminationAndToasts();
     testAndroidM5QualityAndUxRefinements();

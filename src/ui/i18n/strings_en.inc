@@ -847,4 +847,8 @@ constexpr Column kEnglish = {
     "GeForce NOW: %s (takes effect next session)", // GfnResolutionNextSession
     "GeForce NOW sets stream resolution at launch. Changing it here saves for the next session", // MenuDescGfnResolution
     "Your GeForce NOW session was resumed on another device.", // GfnSessionTakenOver
+    "Not detected in your library • Requires owning this game on %s", // GfnNotOwnedNotice
+    "Game not detected in your account", // GfnUnownedLaunchTitle
+    "%s wasn't found in your synced %s library. GeForce NOW requires owning this game on that store to play. Only continue if you already own it in an unsynced store account.", // GfnUnownedLaunchBody
+    "Launch anyway", // GfnUnownedLaunchConfirm
 };

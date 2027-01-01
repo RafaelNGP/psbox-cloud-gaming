@@ -847,4 +847,8 @@ constexpr Column kKorean = {
     "GeForce NOW: %s (다음 세션부터 적용)", // GfnResolutionNextSession
     "GeForce NOW는 실행 시 해상도를 설정합니다. 여기서 변경하면 다음 세션에 적용됩니다", // MenuDescGfnResolution
     "GeForce NOW 세션이 다른 기기에서 계속되었습니다.", // GfnSessionTakenOver
+    "라이브러리에서 감지되지 않음 • %s에서 게임을 보유해야 함", // GfnNotOwnedNotice
+    "계정에서 게임을 찾을 수 없음", // GfnUnownedLaunchTitle
+    "%s이(가) 동기화된 %s 라이브러리에서 감지되지 않았습니다. GeForce NOW에서 플레이하려면 해당 스토어에서 게임을 보유하고 있어야 합니다. 동기화되지 않은 스토어 계정에 이미 보유 중인 경우에만 계속하세요.", // GfnUnownedLaunchBody
+    "그래도 실행", // GfnUnownedLaunchConfirm
 };

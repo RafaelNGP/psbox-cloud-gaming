@@ -286,6 +286,17 @@ bool freePaymentModel(const json::Value& models) {
     return false;
 }
 
+bool isFreeCatalogGame(const GfnGame& g) {
+    if (g.freeToPlay) return true;
+    const std::string st = toUpperAscii(g.storePlatform);
+    if (st == "NV_BUNDLE" || st == "NVIDIA") return true;
+    for (const auto& genre : g.genres) {
+        const std::string u = toUpperAscii(genre);
+        if (u == "FREE_TO_PLAY" || u == "DEMO" || u == "TECH_DEMO") return true;
+    }
+    return false;
+}
+
 GfnGame parseGameItem(const json::Value& item) {
     GfnGame g;
     g.cmsId = jsonIdString(item["id"]);
@@ -382,6 +393,7 @@ GfnGame parseGameItem(const json::Value& item) {
         if (g.appId.empty()) g.appId = g.cmsId;
         g.storePlatform = toUpperAscii(item["storePlatform"].str());
     }
+    g.freeToPlay = isFreeCatalogGame(g);
     if (g.storePlatform.empty() && g.freeToPlay) {
         g.storePlatform = "F2P";
     }
@@ -665,7 +677,8 @@ ui::GameTile toGameTile(const GfnGame& game, const provider::GfnTierPolicy& tier
     t.mouseKeyboard = game.mouseKeyboard || variantMkb;
 
     const bool effectiveOwned = ownsVariant(game, v);
-    t.freeToPlay = game.freeToPlay && (!v || v->freeToPlay ||
+    const bool gameFree = isFreeCatalogGame(game);
+    t.freeToPlay = gameFree && (!v || v->freeToPlay ||
         std::none_of(game.variants.begin(), game.variants.end(), [](const auto& x) { return x.freeToPlay; }));
     t.freeInStore = t.freeToPlay;
     // GeForce NOW lets players launch any catalog title with a valid appId
@@ -2666,7 +2679,7 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         };
         std::vector<KeyedGame> f2pGames;
         for (const auto* g : filtered) {
-            if (g->freeToPlay && makeTile(*g).freeToPlay) f2pGames.push_back({sortKeyOf(*g), g});
+            if (isFreeCatalogGame(*g) && makeTile(*g).freeToPlay) f2pGames.push_back({sortKeyOf(*g), g});
         }
         std::sort(f2pGames.begin(), f2pGames.end(), [](const KeyedGame& a, const KeyedGame& b) {
             return a.key < b.key;
@@ -2726,7 +2739,7 @@ std::vector<ui::GameRow> GfnCatalog::rows() const {
         std::vector<KeyedGenreGame> keyed;
         keyed.reserve(list.size());
         for (const auto* g : list) {
-            keyed.push_back({g->freeToPlay || g->owned, sortKeyOf(*g), g});
+            keyed.push_back({isFreeCatalogGame(*g) || g->owned, sortKeyOf(*g), g});
         }
         std::sort(keyed.begin(), keyed.end(), [](const KeyedGenreGame& a, const KeyedGenreGame& b) {
             if (a.priority != b.priority) return a.priority > b.priority;

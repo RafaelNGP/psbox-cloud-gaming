@@ -62,6 +62,15 @@ void keyboardToPad(const std::vector<uint8_t>& held, ControllerState& pad);
 // so WASD walks independently of Arrow keys (e.g. Loft Mode::Inventory).
 void extractWasdStick(std::vector<uint8_t>& held, float& outX, float& outY);
 
+// True for keys that still navigate UI focus while text input is active
+// (Tab, Esc, Page Up/Down, Arrow keys).
+bool isTypingNavKey(uint8_t vk);
+
+// Filters virtual keys collected for menu navigation while text input is active.
+// When `modalTyping` is true, only Esc (0x1B) survives so a modal text prompt can
+// cancel without moving focus behind it. Otherwise, `isTypingNavKey()` keys survive.
+void filterTypingNavKeys(std::vector<uint8_t>& navKeys, bool modalTyping);
+
 // The DualSense's touchpad as a mouse in games that take native mouse and
 // keyboard: one finger moves the cursor and a light tap clicks left; two
 // fingers scroll vertically and a light tap clicks right; clicking the pad

@@ -847,4 +847,8 @@ constexpr Column kItalian = {
     "GeForce NOW: %s (si applica alla prossima sessione)", // GfnResolutionNextSession
     "GeForce NOW imposta la risoluzione all'avvio. Modificarla qui la salva per la prossima sessione", // MenuDescGfnResolution
     "La tua sessione GeForce NOW è stata ripresa su un altro dispositivo.", // GfnSessionTakenOver
+    "Non rilevato nella tua libreria • Richiede il possesso del gioco su %s", // GfnNotOwnedNotice
+    "Gioco non rilevato nel tuo account", // GfnUnownedLaunchTitle
+    "%s non è stato trovato nella tua libreria %s sincronizzata. GeForce NOW richiede di possedere questo gioco in quello store per giocare. Continua solo se lo possiedi già in un account non sincronizzato.", // GfnUnownedLaunchBody
+    "Avvia comunque", // GfnUnownedLaunchConfirm
 };

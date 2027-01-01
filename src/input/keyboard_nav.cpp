@@ -154,6 +154,30 @@ void extractWasdStick(std::vector<uint8_t>& held, float& outX, float& outY) {
                held.end());
 }
 
+bool isTypingNavKey(uint8_t vk) {
+    switch (vk) {
+        case 0x09:  // Tab
+        case 0x1B:  // Esc
+        case 0x21:  // Page Up
+        case 0x22:  // Page Down
+        case 0x25:  // Left
+        case 0x26:  // Up
+        case 0x27:  // Right
+        case 0x28:  // Down
+            return true;
+        default:
+            return false;
+    }
+}
+
+void filterTypingNavKeys(std::vector<uint8_t>& navKeys, bool modalTyping) {
+    navKeys.erase(std::remove_if(navKeys.begin(), navKeys.end(),
+                                 [modalTyping](uint8_t vk) {
+                                     return modalTyping ? (vk != uint8_t{0x1B}) : !isTypingNavKey(vk);
+                                 }),
+                  navKeys.end());
+}
+
 bool touchpadAsMouse(const ControllerState& pad, uint64_t nowMs, TouchpadMouse& s, KbmInput& io) {
     // Full sweep across the touchpad = 960 x 540 counts (1920 x 1080 in the stream).
     constexpr float kScaleX = 960.0f, kScaleY = 540.0f, kWheelScale = 8.0f, kMoveThresh = 0.025f;

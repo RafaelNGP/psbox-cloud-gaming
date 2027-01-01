@@ -3009,9 +3009,9 @@ function updateDualScreenDashboard(data) {
       let html = '';
       if (fg.platform) html += '<span class="ds-tag alt">' + escHtml(fg.platform) + '</span>';
       if (fg.mouseKeyboard) html += '<span class="ds-tag alt">⌨️🖱️</span>';
-      if (fg.freeInStore) html += '<span class="ds-tag">' + escHtml(sgTr('Grátis')) + '</span>';
+      if (fg.freeInStore && !fg.purchasable) html += '<span class="ds-tag">' + escHtml(sgTr('Grátis')) + '</span>';
+      else if (fg.purchasable) html += '<span class="ds-tag alt">' + escHtml(fg.freeInStore ? sgTr('Grátis') : sgTr('Loja')) + '</span>';
       else if (fg.playable) html += '<span class="ds-tag">' + escHtml(sgTr('Pronto')) + '</span>';
-      else if (fg.purchasable) html += '<span class="ds-tag alt">' + escHtml(sgTr('Loja')) + '</span>';
       if (fg.favorite) html += '<span class="ds-tag warn">' + escHtml(sgTr('★ Fav')) + '</span>';
       if (fg.wishlist) html += '<span class="ds-tag alt">' + escHtml(sgTr('♥ Desejo')) + '</span>';
       if (Number(fg.playedSeconds || 0) > 0) html += '<span class="ds-tag alt">' + formatDsDuration(fg.playedSeconds) + '</span>';

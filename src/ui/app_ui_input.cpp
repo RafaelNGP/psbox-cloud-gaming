@@ -113,8 +113,9 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
             for (int k = 0; k < std::abs(n); ++k) {
                 // In the search's results, sideways stops at the row's edge
                 // (left of it is the keyboard).
-                if (searching_ && !vertical && (n < 0 ? resultFocus_ % kResultCols == 0
-                                                      : (resultFocus_ + 1) % kResultCols == 0))
+                const int resultCols = compact43_ ? 2 : kResultCols;
+                if (searching_ && !vertical && (n < 0 ? resultFocus_ % resultCols == 0
+                                                      : (resultFocus_ + 1) % resultCols == 0))
                     break;
                 handleHome(step, ev, outNudge);
             }
@@ -213,7 +214,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
             handleSearchKeys(in);
             return;
         }
-        if (in.back || in.triangle || (in.left && resultFocus_ % kResultCols == 0)) {  // back to the keys
+        const int resultCols = compact43_ ? 2 : kResultCols;
+        if (in.back || in.triangle || (in.left && resultFocus_ % resultCols == 0)) {  // back to the keys
             searchOnKeys_ = true;
             dirty_ = true;
             return;
@@ -225,8 +227,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev, std::function<void()>& o
             dirty_ = true;
             return;
         }
-        if (moveInGrid(resultFocus_, static_cast<int>(results_.size()), kResultCols, in)) {
-            resultScroll_.target = gridTarget(resultFocus_, kResultCols);
+        if (moveInGrid(resultFocus_, static_cast<int>(results_.size()), resultCols, in)) {
+            resultScroll_.target = gridTarget(resultFocus_, resultCols);
             dirty_ = true;
         }
         if (in.accept && resultFocus_ < static_cast<int>(results_.size()))
@@ -476,6 +478,126 @@ UiEvent AppUi::onMouseMove(float x, float y) {
         }
         return ev;
     }
+    if (screen_ == Screen::Home && searching_ && !reportOpen_ && !updatePrompt_ && !quitPrompt_) {
+        const int searchMargin = compact43_ ? 264 : kMargin;
+        const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
+        const int resultsX = compact43_ ? (searchMargin + kbW + 32) : kResultsX;
+        const int resultCols = compact43_ ? 2 : kResultCols;
+        if (filterList_ >= 0) {
+            Filter f = static_cast<Filter>(filterList_);
+            int openRow = -1, openCol = -1;
+            for (int r = 0; r < 3; ++r) {
+                auto chips = filterRow(r);
+                for (size_t c = 0; c < chips.size(); ++c) {
+                    if (static_cast<int>(chips[c]) == filterList_) {
+                        openRow = r;
+                        openCol = static_cast<int>(c);
+                        break;
+                    }
+                }
+                if (openRow >= 0) break;
+            }
+            if (openRow >= 0) {
+                const int gap = kChipGap, fh = 48;
+                const int fy0 = kKeysY + (kKeyRows + 1) * (kKeyH + kKeyGap) + 8;
+                const int cols = std::max(3, static_cast<int>(filterRow(openRow).size()));
+                const int chipW = (kKeysW - gap * (cols - 1)) / cols;
+                int openChipX = searchMargin + openCol * (chipW + gap);
+                int openChipY = fy0 + openRow * (fh + 8);
+                auto options = filterOptions(f);
+                constexpr int kItemH = 54, kVisible = 9;
+                int n = static_cast<int>(options.size()), visible = std::min(n, kVisible);
+                int listW = std::max(chipW, 460);
+                Rect panel{openChipX, std::max(120, openChipY - 10 - (visible * kItemH + 16)), listW, visible * kItemH + 16};
+                if (x >= panel.x && x < panel.x + panel.w && y >= panel.y && y < panel.y + panel.h) {
+                    for (int k = 0; k < visible; ++k) {
+                        Rect item{panel.x + 8, panel.y + 8 + k * kItemH, panel.w - 16, kItemH};
+                        if (x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h) {
+                            int i = filterListTop_ + k;
+                            if (i >= 0 && i < n && filterListIndex_ != i) {
+                                filterListIndex_ = i;
+                                dirty_ = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return ev;
+        }
+
+        // Results grid hover: moving the mouse over games exits text-input focus
+        // so keyboard shortcuts stop being captured as typed characters.
+        if (x >= resultsX && y >= kGridTop - 20 && y < kH - 80) {
+            int offset = static_cast<int>(std::lround(resultScroll_.value));
+            int firstRow = std::max(0, (kGridTop - 20 - kGridTop + offset - kCard - 40) / kGridPitchY);
+            size_t startIdx = static_cast<size_t>(firstRow) * static_cast<size_t>(resultCols);
+            for (size_t i = startIdx; i < results_.size(); ++i) {
+                int col = static_cast<int>(i) % resultCols;
+                int row = static_cast<int>(i) / resultCols;
+                int cx = resultsX + col * kCardPitch;
+                int cy = kGridTop + row * kGridPitchY - offset;
+                if (cy + kCard + 40 < kGridTop - 20) continue;
+                if (cy > kH - 80) break;
+                if (x >= cx && x < cx + kCard && y >= cy && y < cy + kCard) {
+                    if (searchOnKeys_ || resultFocus_ != static_cast<int>(i)) {
+                        searchOnKeys_ = false;
+                        resultFocus_ = static_cast<int>(i);
+                        dirty_ = true;
+                    }
+                    return ev;
+                }
+            }
+            return ev;
+        }
+
+        // Filter chips hover (keyRow_ > kKeyRows, so wantsTextInput() remains false).
+        const int gap = kChipGap, fh = 48;
+        const int fy0 = kKeysY + (kKeyRows + 1) * (kKeyH + kKeyGap) + 8;
+        for (int row = 0; row < 3; ++row) {
+            auto chips = filterRow(row);
+            if (chips.empty()) continue;
+            const int cols = std::max(3, static_cast<int>(chips.size()));
+            const int chipW = (kKeysW - gap * (cols - 1)) / cols;
+            int fy = fy0 + row * (fh + 8);
+            for (size_t k = 0; k < chips.size(); ++k) {
+                Rect chip{searchMargin + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
+                if (x >= chip.x && x < chip.x + chip.w && y >= chip.y && y < chip.y + chip.h) {
+                    int targetRow = kKeyRows + 1 + row;
+                    if (!searchOnKeys_ || keyRow_ != targetRow || keyCol_ != static_cast<int>(k)) {
+                        searchOnKeys_ = true;
+                        keyRow_ = targetRow;
+                        keyCol_ = static_cast<int>(k);
+                        dirty_ = true;
+                    }
+                    return ev;
+                }
+            }
+        }
+
+        // Virtual keyboard hover: only highlight when already focused on keys so
+        // moving the pointer across the left panel never hijacks typing mode.
+        if (searchOnKeys_) {
+            for (int r = 0; r <= kKeyRows; ++r) {
+                int n = r == kKeyRows ? 3 : kKeyCols;
+                for (int k = 0; k < n; ++k) {
+                    int col = r == kKeyRows ? kWideCols[k] : k;
+                    int span = r == kKeyRows ? kWideSpan[k] : 1;
+                    Rect key{searchMargin + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
+                             span * kKeyW + (span - 1) * kKeyGap, kKeyH};
+                    if (x >= key.x && x < key.x + key.w && y >= key.y && y < key.y + key.h) {
+                        if (keyRow_ != r || keyCol_ != k) {
+                            keyRow_ = r;
+                            keyCol_ = k;
+                            dirty_ = true;
+                        }
+                        return ev;
+                    }
+                }
+            }
+        }
+        return ev;
+    }
     if (screen_ == Screen::Home && !searching_ && !reportOpen_ && !updatePrompt_ && !quitPrompt_) {
         if (tab_ == Tab::GamePass && y >= 140 && y < kH - 80) {
             constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
@@ -563,6 +685,16 @@ UiEvent AppUi::onMouseMove(float x, float y) {
             curY += rowH + gap;
         }
     } else if (screen_ == Screen::Details) {
+        if (gfnUnownedConfirmOpen_) {
+            auto inRect = [&](const Rect& r) { return r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+            for (int i = 0; i < 2; ++i) {
+                if (inRect(gfnUnownedConfirmBtnRects_[i]) && gfnUnownedConfirmFocus_ != i) {
+                    gfnUnownedConfirmFocus_ = i;
+                    dirty_ = true;
+                }
+            }
+            return ev;
+        }
         if (achievementsOpen_ || reportOpen_) {
             return ev;
         }
@@ -792,6 +924,11 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             return ev;
         }
         if (screen_ == Screen::Details) {
+            if (gfnUnownedConfirmOpen_) {
+                gfnUnownedConfirmOpen_ = false;
+                dirty_ = true;
+                return ev;
+            }
             syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
             screen_ = Screen::Home;
             dirty_ = true;
@@ -1415,22 +1552,25 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
 
         // Tap on query box to focus keyboard
         const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
+        const int resultsX = compact43_ ? (searchMargin + kbW + 32) : kResultsX;
+        const int resultCols = compact43_ ? 2 : kResultCols;
         Rect box{searchMargin, 140, kbW, 76};
         if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) {
             searchOnKeys_ = true;
+            if (keyRow_ > kKeyRows) keyRow_ = 0;
             dirty_ = true;
             return ev;
         }
 
         // Search results grid
-        if (x >= kResultsX && y >= kGridTop - 20 && y < kH - 80) {
+        if (x >= resultsX && y >= kGridTop - 20 && y < kH - 80) {
             int offset = static_cast<int>(std::lround(resultScroll_.value));
             int firstRow = std::max(0, (kGridTop - 20 - kGridTop + offset - kCard - 40) / kGridPitchY);
-            size_t startIdx = static_cast<size_t>(firstRow) * static_cast<size_t>(kResultCols);
+            size_t startIdx = static_cast<size_t>(firstRow) * static_cast<size_t>(resultCols);
             for (size_t i = startIdx; i < results_.size(); ++i) {
-                int col = static_cast<int>(i) % kResultCols;
-                int row = static_cast<int>(i) / kResultCols;
-                int cx = kResultsX + col * kCardPitch;
+                int col = static_cast<int>(i) % resultCols;
+                int row = static_cast<int>(i) / resultCols;
+                int cx = resultsX + col * kCardPitch;
                 int cy = kGridTop + row * kGridPitchY - offset;
                 if (cy + kCard + 40 < kGridTop - 20) continue;
                 if (cy > kH - 80) break;
@@ -1538,6 +1678,19 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             }
         }
     } else if (screen_ == Screen::Details) {
+        if (gfnUnownedConfirmOpen_) {
+            auto inRect = [&](const Rect& r) { return r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+            if (inRect(gfnUnownedConfirmBtnRects_[0])) {
+                gfnUnownedConfirmOpen_ = false;
+                dirty_ = true;
+                ev.action = Action::Play;
+                ev.game = detail_;
+            } else if (inRect(gfnUnownedConfirmBtnRects_[1]) || !inRect(gfnUnownedConfirmPanelRect_)) {
+                gfnUnownedConfirmOpen_ = false;
+                dirty_ = true;
+            }
+            return ev;
+        }
         if (gameSettingsOpen_) {
             constexpr int kModalW = 1140, kModalH = 960;
             const int kRowH = gameSettingsRowH(settings_.uiScale);
@@ -1590,7 +1743,7 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
         } else if (effectivePlayable) {
             const bool isGfnDetail = (detail_.provider == provider::ProviderKind::GeForceNow);
             const bool gfnManuallyOwned = isGfnDetail && !detail_.productId.empty() && gfnOwned_.count(detail_.productId) > 0;
-            const bool isGfnBuyable = isGfnDetail && detail_.purchasable && !isF2P && !gfnManuallyOwned;
+            const bool isGfnBuyable = isGfnUnownedLocked(detail_);
             const bool showGfnOwnToggle = isGfnDetail && (isGfnBuyable || gfnManuallyOwned);
             const bool hasAchievements = !isGfnDetail && !detail_.xboxTitleId.empty();
             const bool hasMultiStore = isGfnDetail && detail_.storeVariants.size() > 1;
@@ -1600,8 +1753,14 @@ UiEvent AppUi::handlePointerDown(float x, float y, int button, bool showCursor) 
             Rect play = playRect_.w > 0 ? playRect_ : Rect{kMargin, 620, 300, 76};
             if (inRect(play)) {
                 detailButtonFocus_ = 0;
-                ev.action = Action::Play;
-                ev.game = detail_;
+                if (isGfnBuyable) {
+                    gfnUnownedConfirmOpen_ = true;
+                    gfnUnownedConfirmFocus_ = 1;
+                    dirty_ = true;
+                } else {
+                    ev.action = Action::Play;
+                    ev.game = detail_;
+                }
                 return ev;
             }
             if (hasMultiStore && inRect(detailStoreRect_)) {
@@ -1887,6 +2046,28 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
         dirty_ = true;
         return ev;
     }
+    if (screen_ == Screen::Home && searching_ && !updatePrompt_ && !quitPrompt_ && !reportOpen_) {
+        if (filterList_ >= 0) {
+            auto options = filterOptions(static_cast<Filter>(filterList_));
+            const int n = static_cast<int>(options.size());
+            constexpr int kVisible = 9;
+            if (n > 0) {
+                const int maxTop = std::max(0, n - kVisible);
+                filterListTop_ = std::clamp(filterListTop_ - static_cast<int>(std::lround(dy)), 0, maxTop);
+                const int lastVis = std::min(n - 1, filterListTop_ + kVisible - 1);
+                filterListIndex_ = std::clamp(filterListIndex_, filterListTop_, lastVis);
+                dirty_ = true;
+            }
+        } else if (!results_.empty()) {
+            const int resultCols = compact43_ ? 2 : kResultCols;
+            int totalRows = (static_cast<int>(results_.size()) + resultCols - 1) / resultCols;
+            float maxScroll = std::max(0.0f, static_cast<float>(totalRows * kGridPitchY - (kH - kGridTop - 80)));
+            resultScroll_.target = std::clamp(resultScroll_.target - dy * 140.0f, 0.0f, maxScroll);
+            animating_ = true;
+            dirty_ = true;
+        }
+        return ev;
+    }
     if (screen_ == Screen::Home && !searching_ && !updatePrompt_ && !quitPrompt_ && !reportOpen_) {
         if (tab_ == Tab::Library) {
             const LibraryLayout& L = libraryLayout();
@@ -1990,8 +2171,12 @@ UiEvent AppUi::onTouch(const app::shell::TouchEvent& ev) {
             touchTracker_.velocityY = 0.8f * touchTracker_.velocityY + 0.2f * (dy / dt);
             touchTracker_.velocityX = 0.8f * touchTracker_.velocityX + 0.2f * (dx / dt);
 
-            if (screen_ == Screen::Home && searching_ && touchTracker_.startX >= kResultsX) {
-                int totalRows = (static_cast<int>(results_.size()) + kResultCols - 1) / kResultCols;
+            const int searchMargin = compact43_ ? 264 : kMargin;
+            const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
+            const int resultsX = compact43_ ? (searchMargin + kbW + 32) : kResultsX;
+            const int resultCols = compact43_ ? 2 : kResultCols;
+            if (screen_ == Screen::Home && searching_ && touchTracker_.startX >= resultsX) {
+                int totalRows = (static_cast<int>(results_.size()) + resultCols - 1) / resultCols;
                 float maxScroll = std::max(0.0f, static_cast<float>(totalRows * kGridPitchY - (kH - kGridTop - 80)));
                 resultScroll_.target = std::clamp(resultScroll_.target - dy, 0.0f, maxScroll);
                 resultScroll_.value = resultScroll_.target;
@@ -2100,8 +2285,12 @@ UiEvent AppUi::onTouch(const app::shell::TouchEvent& ev) {
             // Apply inertial deceleration if released with velocity
             if (std::abs(touchTracker_.velocityY) > 0.3f) {
                 float flingDelta = touchTracker_.velocityY * 220.0f;
-                if (screen_ == Screen::Home && searching_ && touchTracker_.startX >= kResultsX) {
-                    int totalRows = (static_cast<int>(results_.size()) + kResultCols - 1) / kResultCols;
+                const int searchMargin = compact43_ ? 264 : kMargin;
+                const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
+                const int resultsX = compact43_ ? (searchMargin + kbW + 32) : kResultsX;
+                const int resultCols = compact43_ ? 2 : kResultCols;
+                if (screen_ == Screen::Home && searching_ && touchTracker_.startX >= resultsX) {
+                    int totalRows = (static_cast<int>(results_.size()) + resultCols - 1) / resultCols;
                     float maxScroll = std::max(0.0f, static_cast<float>(totalRows * kGridPitchY - (kH - kGridTop - 80)));
                     resultScroll_.target = std::clamp(resultScroll_.target - flingDelta, 0.0f, maxScroll);
                     animating_ = true;
@@ -2678,6 +2867,27 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
             }
             break;
         case Screen::Details:
+            if (gfnUnownedConfirmOpen_) {
+                if (in.left && gfnUnownedConfirmFocus_ > 0) {
+                    gfnUnownedConfirmFocus_ = 0;
+                    dirty_ = true;
+                } else if (in.right && gfnUnownedConfirmFocus_ < 1) {
+                    gfnUnownedConfirmFocus_ = 1;
+                    dirty_ = true;
+                } else if (in.back) {
+                    gfnUnownedConfirmOpen_ = false;
+                    dirty_ = true;
+                } else if (in.accept) {
+                    const bool launch = (gfnUnownedConfirmFocus_ == 0);
+                    gfnUnownedConfirmOpen_ = false;
+                    dirty_ = true;
+                    if (launch) {
+                        ev.action = Action::Play;
+                        ev.game = detail_;
+                    }
+                }
+                break;
+            }
             if (achievementsOpen_) {
                 if (in.up && achScroll_ > 0) {
                     achScroll_--;
@@ -2711,7 +2921,7 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                 const bool effectivePlayable = isEffectivePlayableLocked(detail_);
                 const bool isGfnDetail = (detail_.provider == provider::ProviderKind::GeForceNow);
                 const bool gfnManuallyOwned = isGfnDetail && !detail_.productId.empty() && gfnOwned_.count(detail_.productId) > 0;
-                const bool isGfnBuyable = isGfnDetail && detail_.purchasable && !isF2P && !gfnManuallyOwned;
+                const bool isGfnBuyable = isGfnUnownedLocked(detail_);
                 const bool showGfnOwnToggle = effectivePlayable && isGfnDetail && (isGfnBuyable || gfnManuallyOwned);
                 const bool hasAchievements = effectivePlayable && !isGfnDetail && !detail_.xboxTitleId.empty();
                 const bool hasMultiStore = effectivePlayable && isGfnDetail && detail_.storeVariants.size() > 1;
@@ -2745,8 +2955,14 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
                         ev.game = detail_;
                         ev.game.freeInStore = true;
                     } else if (effectivePlayable) {
-                        ev.action = Action::Play;
-                        ev.game = detail_;
+                        if (isGfnBuyable) {
+                            gfnUnownedConfirmOpen_ = true;
+                            gfnUnownedConfirmFocus_ = 1;
+                            dirty_ = true;
+                        } else {
+                            ev.action = Action::Play;
+                            ev.game = detail_;
+                        }
                     }
                 }
             }
@@ -2755,6 +2971,7 @@ UiEvent AppUi::handleLocked(const NavInput& in, std::unique_lock<std::mutex>& lo
             if (in.r3 && !isAcquired(detail_)) toggleWishlist(detail_, ev);
             if (in.l3 && !detail_.xboxTitleId.empty()) openAchievements();
             if (in.back) {
+                gfnUnownedConfirmOpen_ = false;
                 syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
                 screen_ = Screen::Home;
                 dirty_ = true;

@@ -527,6 +527,14 @@ bool AppUi::isFreeAccount() const {
     return isFreeAccountLocked();
 }
 
+bool AppUi::isGfnUnownedLocked(const GameTile& t) const {
+    if (t.provider != provider::ProviderKind::GeForceNow) return false;
+    if (!t.purchasable) return false;
+    if (t.freeToPlay) return false;
+    if (!t.productId.empty() && gfnOwned_.count(t.productId) > 0) return false;
+    return true;
+}
+
 bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
     if (!t.playable) return false;
     if (t.provider == provider::ProviderKind::GeForceNow) return true;
@@ -768,6 +776,8 @@ void AppUi::cycleDetailStoreVariantLocked(int delta) {
     detail_.freeToPlay = chosen.freeToPlay;
     detail_.freeInStore = chosen.freeToPlay;
     detail_.purchasable = !chosen.freeToPlay && !chosen.owned;
+    gfnUnownedConfirmOpen_ = false;
+    gfnUnownedConfirmFocus_ = 1;
     dirty_ = true;
 }
 
@@ -1103,6 +1113,8 @@ void AppUi::toggleGfnOwned(const GameTile& tile, UiEvent& ev) {
     if (detail_.productId == tile.productId) {
         detail_.purchasable = !markOwned && !isFreeGameLocked(detail_);
     }
+    gfnUnownedConfirmOpen_ = false;
+    gfnUnownedConfirmFocus_ = 1;
     rebuild(true);
     prefsEvent(ev);
     dirty_ = true;
@@ -2721,6 +2733,8 @@ void AppUi::openDetails(const GameTile& tile) {
         }
     }
     gameSettingsOpen_ = false;
+    gfnUnownedConfirmOpen_ = false;
+    gfnUnownedConfirmFocus_ = 1;
     tester_ = Tester::None;
     detailButtonFocus_ = 0;
     playRect_ = {};
@@ -2814,7 +2828,16 @@ void AppUi::refreshDetail() {
                 detail_.ratingDescriptors = t.ratingDescriptors;
                 changed = true;
             }
-            if (isOwnedSource) matchedOwned = true;
+            if (isOwnedSource) {
+                if (detail_.provider == provider::ProviderKind::GeForceNow) {
+                    const bool sameStore = t.storePlatform.empty() || detail_.storePlatform.empty() ||
+                                           t.storePlatform == detail_.storePlatform ||
+                                           (!detail_.titleId.empty() && t.titleId == detail_.titleId);
+                    if (sameStore) matchedOwned = true;
+                } else {
+                    matchedOwned = true;
+                }
+            }
             if (!matchedAny) {
                 matchedAny = true;
                 firstPlayable = t.playable;
@@ -2833,8 +2856,19 @@ void AppUi::refreshDetail() {
     for (const auto* list : {&gamePassPool_, &allPurchasable_, &purchasable_, &libraryPool_})
         for (const auto& t : *list) take(t, false);
     if (matchedAny) {
-        const bool targetPlayable = matchedOwned ? true : firstPlayable;
-        const bool targetPurchasable = matchedOwned ? false : firstPurchasable;
+        bool targetPlayable = matchedOwned ? true : firstPlayable;
+        bool targetPurchasable = matchedOwned ? false : firstPurchasable;
+        if (detail_.provider == provider::ProviderKind::GeForceNow && detail_.storeVariants.size() > 1) {
+            for (const auto& sv : detail_.storeVariants) {
+                const bool matchVar = (!detail_.titleId.empty() && sv.appId == detail_.titleId) ||
+                                      (!detail_.storePlatform.empty() && sv.store == detail_.storePlatform);
+                if (matchVar) {
+                    const bool manualOwned = !detail_.productId.empty() && gfnOwned_.count(detail_.productId) > 0;
+                    targetPurchasable = !sv.freeToPlay && !sv.owned && !manualOwned;
+                    break;
+                }
+            }
+        }
         const bool targetFree = anyFreeInStore && !unclaimable_.count(detail_.productId);
         if (detail_.playable != targetPlayable) {
             detail_.playable = targetPlayable;

@@ -847,4 +847,8 @@ constexpr Column kFrench = {
     "GeForce NOW : %s (prend effet à la prochaine session)", // GfnResolutionNextSession
     "GeForce NOW définit la résolution au lancement. La modifier ici l'enregistre pour la prochaine session", // MenuDescGfnResolution
     "Votre session GeForce NOW a été reprise sur un autre appareil.", // GfnSessionTakenOver
+    "Non détecté dans votre bibliothèque • Nécessite de posséder le jeu sur %s", // GfnNotOwnedNotice
+    "Jeu non détecté dans votre compte", // GfnUnownedLaunchTitle
+    "%s est introuvable dans votre bibliothèque %s synchronisée. GeForce NOW exige de posséder ce jeu sur cette boutique pour jouer. Continuez uniquement si vous le possédez déjà sur un compte non synchronisé.", // GfnUnownedLaunchBody
+    "Lancer quand même", // GfnUnownedLaunchConfirm
 };

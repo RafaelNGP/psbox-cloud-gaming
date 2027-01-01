@@ -4628,6 +4628,66 @@ static void testMultiProviderAccountSwitchingFlows() {
         CHECK(sawXboxRecent);
         CHECK(sawGfnRecent);
 
+        // Verify NV_BUNDLE / FREE_TO_PLAY-genre / DEMO GFN games are treated as free (never locked)
+        // and Xbox cross-owned GFN titles promote consistently in rows() and gamePassSearchPool().
+        {
+            GfnGame demoGame;
+            demoGame.cmsId = "5010";
+            demoGame.appId = "9510";
+            demoGame.title = "Ghostrunner Demo Test";
+            demoGame.storePlatform = "NV_BUNDLE";
+            demoGame.genres = {"ACTION", "DEMO", "FREE_TO_PLAY"};
+            demoGame.freeToPlay = false;
+            demoGame.owned = false;
+            GfnVariant dv;
+            dv.appId = "9510";
+            dv.appStore = "NV_BUNDLE";
+            demoGame.variants = {dv};
+
+            GfnGame crossGame;
+            crossGame.cmsId = "5020";
+            crossGame.appId = "9520";
+            crossGame.title = "Halo Infinite";
+            crossGame.storePlatform = "EPIC";
+            crossGame.genres = {"ACTION"};
+            crossGame.freeToPlay = false;
+            crossGame.owned = false;
+            GfnVariant cv1;
+            cv1.appId = "9520";
+            cv1.appStore = "EPIC";
+            GfnVariant cv2;
+            cv2.appId = "9521";
+            cv2.appStore = "XBOX";
+            crossGame.variants = {cv1, cv2};
+
+            GfnCatalog gfnCross;
+            gfnCross.setTier(GfnTier::Free);
+            gfnCross.setGames({demoGame, crossGame});
+
+            const auto demoTile = gfnCross.tile("gfn:5010");
+            CHECK(demoTile.freeToPlay && !demoTile.purchasable);
+
+            CatalogComposer crossComp(&xbMixed, &gfnCross, true, true);
+            bool sawCrossRowOwned = false;
+            bool sawCrossPoolOwned = false;
+            for (const auto& r : crossComp.rows()) {
+                for (const auto& t : r.tiles) {
+                    if (t.productId == "gfn:5020") {
+                        CHECK(!t.purchasable && t.storePlatform == "XBOX");
+                        sawCrossRowOwned = true;
+                    }
+                }
+            }
+            for (const auto& t : crossComp.gamePassSearchPool()) {
+                if (t.productId == "gfn:5020") {
+                    CHECK(!t.purchasable && t.storePlatform == "XBOX");
+                    sawCrossPoolOwned = true;
+                }
+            }
+            CHECK(sawCrossRowOwned);
+            CHECK(sawCrossPoolOwned);
+        }
+
         // Verify Search Filter::Provider cleanly filters mixed Xbox + GFN catalogs.
         {
             ui::Fonts f;
