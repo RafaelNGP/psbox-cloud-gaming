@@ -261,15 +261,14 @@ std::vector<ui::GameRow> CatalogComposer::rows() const {
             continue;
         }
         if (isRecentlyPlayedRowTitle(gRow.title)) {
-            auto it = std::find_if(out.begin(), out.end(), [](const ui::GameRow& r) {
-                return isRecentlyPlayedRowTitle(r.title);
-            });
-            if (it != out.end()) {
-                appendDedupedTiles(it->tiles, std::move(gRow.tiles));
-            } else {
-                size_t insertPos = (!out.empty() && isFavoritesRowTitle(out.front().title)) ? 1 : 0;
-                out.insert(out.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(gRow));
+            // Keep GeForce NOW Recently Played strictly separate from Xbox "Jump back in".
+            size_t insertPos = 0;
+            while (insertPos < out.size() &&
+                   (isFavoritesRowTitle(out[insertPos].title) ||
+                    isRecentlyPlayedRowTitle(out[insertPos].title))) {
+                ++insertPos;
             }
+            out.insert(out.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(gRow));
             continue;
         }
         auto it = std::find_if(out.begin(), out.end(), [&](const ui::GameRow& r) {

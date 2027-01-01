@@ -4552,7 +4552,7 @@ static void testMultiProviderAccountSwitchingFlows() {
         CHECK(snapFiltered->searchPool()[0].playable);
     }
 
-    // Cross-locale GFN shelf localization & Recently Played / Jump back in merge.
+    // Cross-locale GFN shelf localization & separate Recently Played / Jump back in rows.
     {
         const auto savedLang = ui::language();
         ui::setLanguage(ui::Language::PortugueseBR);
@@ -4579,7 +4579,7 @@ static void testMultiProviderAccountSwitchingFlows() {
         CHECK(sawF2pPt);
         CHECK(sawPopPt);
 
-        // Verify cross-locale merge of Xbox "Jump back in" (English) + GFN "Recently Played" (PT-BR)
+        // Verify Xbox "Jump back in" (English) and GFN "Recently Played" (PT-BR) remain separate rows.
         ui::setLanguage(ui::Language::English);
         net::setTestTransport([](const net::Request& req) {
             net::Response r;
@@ -4607,16 +4607,26 @@ static void testMultiProviderAccountSwitchingFlows() {
         ui::setLanguage(ui::Language::PortugueseBR);
         CatalogComposer merged(&xbMixed, &gfnCat, true, true);
         int recentRowCount = 0;
-        size_t recentTiles = 0;
+        bool sawXboxRecent = false;
+        bool sawGfnRecent = false;
         for (const auto& r : merged.rows()) {
-            if (r.title == "Jump back in" || r.title == ui::tr(ui::Str::JumpBackIn) ||
-                r.title == "Recently Played" || r.title == ui::tr(ui::Str::RecentlyPlayed)) {
+            if (r.title == "Jump back in" || r.title == ui::tr(ui::Str::JumpBackIn)) {
                 ++recentRowCount;
-                recentTiles = r.tiles.size();
+                CHECK(r.tiles.size() == 1);
+                CHECK(r.tiles[0].provider == ProviderKind::XboxCloud);
+                CHECK(r.tiles[0].productId == "XBOX_P1");
+                sawXboxRecent = true;
+            } else if (r.title == "Recently Played" || r.title == ui::tr(ui::Str::RecentlyPlayed)) {
+                ++recentRowCount;
+                CHECK(r.tiles.size() == 1);
+                CHECK(r.tiles[0].provider == ProviderKind::GeForceNow);
+                CHECK(r.tiles[0].productId == "gfn:5001");
+                sawGfnRecent = true;
             }
         }
-        CHECK(recentRowCount == 1);
-        CHECK(recentTiles == 2);
+        CHECK(recentRowCount == 2);
+        CHECK(sawXboxRecent);
+        CHECK(sawGfnRecent);
 
         // Verify Search Filter::Provider cleanly filters mixed Xbox + GFN catalogs.
         {
