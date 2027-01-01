@@ -193,26 +193,26 @@ std::vector<uint8_t> TwccTracker::buildFeedbackPacket(uint64_t nowUs, uint32_t p
         return {};
     }
 
-    const int64_t startSeq = nextReportSeq_;
-    const int64_t maxEndSeq = std::min(maxExtSeq_, startSeq + kTwccMaxBatchSize - 1);
+    int64_t startSeq = nextReportSeq_;
+    int64_t maxEndSeq = std::min(maxExtSeq_, startSeq + kTwccMaxBatchSize - 1);
 
-    // Find the first received packet in [startSeq, maxEndSeq] to anchor referenceTime.
-    bool haveRef = false;
-    uint64_t firstArrivalUs = 0;
-    for (int64_t s = startSeq; s <= maxEndSeq; ++s) {
-        const auto it = arrivals_.find(s);
-        if (it != arrivals_.end()) {
-            haveRef = true;
-            firstArrivalUs = it->second;
-            break;
-        }
-    }
-    if (!haveRef) {
-        nextReportSeq_ = maxEndSeq + 1;
+    // Find the first received packet at or after startSeq to anchor referenceTime.
+    // If a burst loss exceeds kTwccMaxBatchSize, jump forward leaving up to half a
+    // batch of leading "not received" symbols so TWCC keeps reporting immediately
+    // instead of going dark across the gap.
+    const auto firstIt = arrivals_.lower_bound(startSeq);
+    if (firstIt == arrivals_.end()) {
+        nextReportSeq_ = maxExtSeq_ + 1;
         unreportedCount_ = 0;
         lastSendUs_ = nowUs;
         return {};
     }
+    if (firstIt->first > maxEndSeq) {
+        const int64_t leadMissing = std::min<int64_t>(firstIt->first - startSeq, kTwccMaxBatchSize / 2);
+        startSeq = firstIt->first - leadMissing;
+        maxEndSeq = std::min(maxExtSeq_, startSeq + kTwccMaxBatchSize - 1);
+    }
+    const uint64_t firstArrivalUs = firstIt->second;
 
     const uint64_t refTimeTicks = firstArrivalUs / 64000u;
     int64_t prevTimeUs = static_cast<int64_t>(refTimeTicks * 64000u);
@@ -300,11 +300,7 @@ std::vector<uint8_t> TwccTracker::buildFeedbackPacket(uint64_t nowUs, uint32_t p
     while (!arrivals_.empty() && arrivals_.begin()->first < pruneBefore) {
         arrivals_.erase(arrivals_.begin());
     }
-    if (reportedReceived >= unreportedCount_) {
-        unreportedCount_ = 0;
-    } else {
-        unreportedCount_ -= reportedReceived;
-    }
+    unreportedCount_ = static_cast<uint32_t>(std::distance(arrivals_.lower_bound(nextReportSeq_), arrivals_.end()));
     lastSendUs_ = nowUs;
 
     if (!firstSentLogged_) {

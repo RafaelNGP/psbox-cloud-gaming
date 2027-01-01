@@ -45,6 +45,17 @@ struct PersistedGfnSession {
     uint64_t savedAtEpochMs = 0;
 };
 
+struct DiscoveredGfnSession {
+    std::string sessionId;
+    std::string appId;
+    std::string title;
+    std::string controlBase;
+    std::string regionalBase;
+    int status = -1;
+    int queuePosition = -1;
+    bool ready = false;
+};
+
 uint64_t gfnCurrentEpochMs();
 bool isPersistedGfnSessionExpired(const PersistedGfnSession& s, uint64_t nowEpochMs,
                                   uint64_t maxAgeMs = kPersistedGfnSessionMaxAgeMs);
@@ -85,6 +96,7 @@ public:
     GfnSessionClient& operator=(const GfnSessionClient&) = delete;
 
     // CloudMatch /v2/session lifecycle
+    bool discoverActiveSessions(std::vector<DiscoveredGfnSession>& out, std::string& err);
     bool startSession(const std::string& appId, std::string& err, const std::string& title = {});
     bool pollSessionStatus(std::string& err);
     bool claimResumeSession(const std::string& appId, std::string& err, const std::string& title = {});

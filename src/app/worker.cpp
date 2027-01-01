@@ -781,7 +781,7 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
         bool fastOverlayOk = false;
         std::string fastOverlayErr;
         std::shared_ptr<gfn::GfnCatalog> fastCandidate;
-        if (cacheFreshForFastPath) {
+        if (!platform::isPS4() && cacheFreshForFastPath) {
             fastCandidate = std::make_shared<gfn::GfnCatalog>(*existing);
             applyExternalOwnedAndGiveaways(fastCandidate.get());
         }
@@ -840,10 +840,13 @@ bool loadGfnCatalog(auth::GfnAuthManager& gfnAm, bool forceRefresh, bool silentO
             if (!g_cancel && regionOk) {
                 membershipOk = gfnAm.refreshMembership(resolvedVpc);
             }
-            if (!g_cancel && regionOk && cacheFreshForFastPath && resolvedVpc == savedVpc && fastCandidate) {
+            if (!g_cancel && regionOk && cacheFreshForFastPath && resolvedVpc == savedVpc) {
+                fastCandidate = std::make_shared<gfn::GfnCatalog>(*existing);
+                applyExternalOwnedAndGiveaways(fastCandidate.get());
                 fastOverlayOk = fastCandidate->refreshOwned(baseClient, streamingTok, savedVpc,
                                                             rawLocale, fastOverlayErr, &g_cancel,
                                                             /*saveCacheNow=*/false);
+                if (!fastOverlayOk) fastCandidate.reset();
             }
         }
 
@@ -1998,7 +2001,7 @@ void worker() {
                         if (started) t.join();
                     }
                 } gfnEarlyAuthGuard{gfnEarlyAuthThread, false};
-                if (hasXbox && hasGfn && !g_quit && !g_cancel) {
+                if (!platform::isPS4() && hasXbox && hasGfn && !g_quit && !g_cancel) {
                     // Authenticate/refresh GFN token in parallel with Xbox boot so the GFN
                     // tab unlocks with its cached catalog as soon as Home opens.
                     gfnEarlyAuthGuard.started = platform::startThread(gfnEarlyAuthThread, [&] {
@@ -2065,6 +2068,7 @@ void worker() {
                     loadGfnCatalog(gfnAm, false, true, false);
                     if (!g_quit && !g_cancel && g_autoplay.title.empty() && gfnAm.signedIn()) {
                         const std::string sessionPath = gfnActiveSessionPath();
+                        bool resumedFromLocal = false;
                         gfn::PersistedGfnSession saved;
                         if (gfn::loadPersistedGfnSession(sessionPath, saved)) {
                             const auto& prof = gfnAm.profile();
@@ -2147,10 +2151,84 @@ void worker() {
                                         }
                                     }
                                     if (queuedResume) {
+                                        resumedFromLocal = true;
                                         g_ui->showLaunching(tile, ui::tr(ui::Str::GfnResumingSession));
                                         XC_LOGI("gfn: auto-resuming persisted session for %s (queuePos=%d ready=%d)",
                                                 saved.appId.c_str(), qPos, isReady ? 1 : 0);
                                     }
+                                }
+                            }
+                        }
+                        if (!resumedFromLocal && !g_quit && !g_cancel && !g_playPending.load() && g_command.load() == kNone) {
+                            std::string gfnRegion;
+                            {
+                                std::lock_guard<std::mutex> lock(g_settingsMutex);
+                                gfnRegion = g_settings.gfnRegion;
+                            }
+                            gfn::GfnSessionClient disc(gfnAm.profile(), gfnAm.endpoints(), gfnRegion);
+                            std::vector<gfn::DiscoveredGfnSession> found;
+                            std::string discErr;
+                            bool discOk = disc.discoverActiveSessions(found, discErr);
+                            if (!discOk && disc.lastStatus() == 401 && !g_quit && !g_cancel) {
+                                std::string refreshErr;
+                                if (gfnAm.ensureFresh(refreshErr, true)) {
+                                    disc.updateCredentials(gfnAm.profile());
+                                    discErr.clear();
+                                    discOk = disc.discoverActiveSessions(found, discErr);
+                                }
+                            }
+                            if (discOk && !found.empty()) {
+                                const auto& d = found.front();
+                                if (d.status == 1 || d.status == 4 || d.status == 5 || d.status == 6) {
+                                    ui::GameTile tile;
+                                    {
+                                        std::shared_ptr<gfn::GfnCatalog> catalog;
+                                        {
+                                            std::lock_guard<std::mutex> lock(s_libraryMutex);
+                                            catalog = s_gfnCatalog;
+                                        }
+                                        if (catalog) {
+                                            CatalogComposer composer(nullptr, catalog.get(), false, true);
+                                            tile = composer.gfnAutoplayTile(d.appId);
+                                        }
+                                    }
+                                    if (!tile.playable || tile.titleId.empty()) {
+                                        tile.provider = provider::ProviderKind::GeForceNow;
+                                        tile.titleId = d.appId;
+                                        tile.name = d.title.empty() ? d.appId : d.title;
+                                        tile.playable = true;
+                                    }
+                                    gfn::PersistedGfnSession persisted;
+                                    persisted.sessionId = d.sessionId;
+                                    persisted.appId = d.appId;
+                                    persisted.productId = tile.productId;
+                                    persisted.gameName = tile.name;
+                                    persisted.tileUrl = tile.tileUrl;
+                                    persisted.userId = gfnAm.profile().userId;
+                                    persisted.providerName = gfnAm.profile().providerName;
+                                    persisted.controlBase = d.controlBase;
+                                    persisted.regionalBase = d.regionalBase;
+                                    persisted.savedAtEpochMs = gfn::gfnCurrentEpochMs();
+                                    gfn::savePersistedGfnSession(sessionPath, persisted);
+
+                                    bool queuedResume = false;
+                                    {
+                                        std::lock_guard<std::mutex> lock(g_argMutex);
+                                        if (!g_quit && !g_cancel && !g_playPending.load() && g_command.load() == kNone) {
+                                            g_playTile = tile;
+                                            g_playPending = true;
+                                            g_command = kPlay;
+                                            queuedResume = true;
+                                        }
+                                    }
+                                    if (queuedResume) {
+                                        g_ui->showLaunching(tile, ui::tr(ui::Str::GfnResumingSession));
+                                        XC_LOGI("gfn: auto-resuming discovered CloudMatch session for %s (status=%d queuePos=%d)",
+                                                d.appId.c_str(), d.status, d.queuePosition);
+                                    }
+                                } else if (d.status == 2 || d.status == 3) {
+                                    XC_LOGI("gfn: CloudMatch session active on another device (app=%s status=%d); skipping boot hijack (click Play to take over)",
+                                            d.appId.c_str(), d.status);
                                 }
                             }
                         }

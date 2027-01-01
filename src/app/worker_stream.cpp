@@ -1450,9 +1450,10 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
         gfn::savePersistedGfnSession(sessionPath, cur);
     };
 
-    if (hasSaved && savedSession.appId == game.titleId) {
+    auto tryAttachAndResume = [&](const std::string& sessionId, const std::string& controlBase,
+                                  const std::string& regionalBase, const char* sourceLabel) -> bool {
         g_ui->setLaunchStatus(ui::tr(ui::Str::GfnResumingSession));
-        gfnSession.attachSession(savedSession.sessionId, savedSession.controlBase, savedSession.regionalBase);
+        gfnSession.attachSession(sessionId, controlBase, regionalBase);
         std::string resumeErr;
         bool polled = gfnSession.pollSessionStatus(resumeErr);
         if (!polled && gfnSession.lastStatus() == 401 && !g_cancel && !g_quit && renew(true)) {
@@ -1473,29 +1474,59 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
                     resumed = true;
                     skipFirstPoll = false;
                     persistSession();
-                    XC_LOGI("gfn: claimed resumed session for %s (prevStatus=%d)",
-                            game.titleId.c_str(), prevStatus);
-                } else {
-                    XC_LOGW("gfn: resume claim failed for %s (%s); starting fresh",
-                            game.titleId.c_str(), claimErr.c_str());
-                    gfnSession.detachSession();
-                    gfn::clearPersistedGfnSession(sessionPath);
-                    hasSaved = false;
+                    XC_LOGI("gfn: claimed resumed %s session for %s (prevStatus=%d)",
+                            sourceLabel, game.titleId.c_str(), prevStatus);
+                    return true;
                 }
-            } else {
-                started = true;
-                resumed = true;
-                skipFirstPoll = true;
-                persistSession();
-                XC_LOGI("gfn: resumed persisted session for %s (status=%d ready=%d queuePos=%d)",
-                        game.titleId.c_str(), prevStatus, gfnSession.isReady() ? 1 : 0, gfnSession.queuePosition());
+                XC_LOGW("gfn: resume claim failed for %s (%s); starting fresh",
+                        game.titleId.c_str(), claimErr.c_str());
+                gfnSession.detachSession();
+                return false;
             }
-        } else {
-            XC_LOGI("gfn: persisted session for %s is no longer active (%s); starting fresh",
-                    game.titleId.c_str(), resumeErr.c_str());
-            gfnSession.detachSession();
+            started = true;
+            resumed = true;
+            skipFirstPoll = true;
+            persistSession();
+            XC_LOGI("gfn: resumed %s session for %s (status=%d ready=%d queuePos=%d)",
+                    sourceLabel, game.titleId.c_str(), prevStatus, gfnSession.isReady() ? 1 : 0,
+                    gfnSession.queuePosition());
+            return true;
+        }
+        XC_LOGI("gfn: %s session for %s is no longer active (%s); starting fresh",
+                sourceLabel, game.titleId.c_str(), resumeErr.c_str());
+        gfnSession.detachSession();
+        return false;
+    };
+
+    if (hasSaved && savedSession.appId == game.titleId) {
+        if (!tryAttachAndResume(savedSession.sessionId, savedSession.controlBase,
+                                savedSession.regionalBase, "persisted")) {
             gfn::clearPersistedGfnSession(sessionPath);
             hasSaved = false;
+        }
+    }
+
+    bool hasOtherRemote = false;
+    gfn::DiscoveredGfnSession otherRemoteSession;
+    if (!started && !g_cancel && !g_quit) {
+        std::vector<gfn::DiscoveredGfnSession> discovered;
+        std::string discErr;
+        bool discOk = gfnSession.discoverActiveSessions(discovered, discErr);
+        if (!discOk && gfnSession.lastStatus() == 401 && !g_cancel && !g_quit && renew(true)) {
+            discErr.clear();
+            discOk = gfnSession.discoverActiveSessions(discovered, discErr);
+        }
+        if (discOk) {
+            for (const auto& d : discovered) {
+                if (d.appId == game.titleId) {
+                    if (tryAttachAndResume(d.sessionId, d.controlBase, d.regionalBase, "discovered CloudMatch")) {
+                        break;
+                    }
+                } else if (!hasOtherRemote) {
+                    otherRemoteSession = d;
+                    hasOtherRemote = true;
+                }
+            }
         }
     }
 
@@ -1505,14 +1536,24 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
             XC_LOGW("gfn: session start 401, refreshing token once");
             if (renew(true)) started = gfnSession.startSession(game.titleId, err, game.name);
         }
-        if (!started && !g_cancel && !g_quit && hasSaved && gfn::isGfnSessionLimitExceededError(err)) {
-            XC_LOGW("gfn: session limit exceeded with persisted orphan session (app=%s); terminating orphan and retrying",
-                    savedSession.appId.c_str());
+        if (!started && !g_cancel && !g_quit && gfn::isGfnSessionLimitExceededError(err) &&
+            (hasSaved || hasOtherRemote)) {
             std::string termErr;
-            gfnSession.terminateRemoteSession(savedSession.sessionId, savedSession.controlBase,
-                                              savedSession.regionalBase, termErr);
-            gfn::clearPersistedGfnSession(sessionPath);
-            hasSaved = false;
+            if (hasSaved) {
+                XC_LOGW("gfn: session limit exceeded with persisted orphan session (app=%s); terminating orphan and retrying",
+                        savedSession.appId.c_str());
+                gfnSession.terminateRemoteSession(savedSession.sessionId, savedSession.controlBase,
+                                                  savedSession.regionalBase, termErr);
+                gfn::clearPersistedGfnSession(sessionPath);
+                hasSaved = false;
+            } else {
+                XC_LOGW("gfn: session limit exceeded with discovered remote session (app=%s); terminating remote and retrying",
+                        otherRemoteSession.appId.c_str());
+                gfnSession.terminateRemoteSession(otherRemoteSession.sessionId, otherRemoteSession.controlBase,
+                                                  otherRemoteSession.regionalBase, termErr);
+                gfn::clearPersistedGfnSession(sessionPath);
+                hasOtherRemote = false;
+            }
             const uint64_t retryAt = platform::nowMs() + 1500u;
             while (!g_cancel && !g_quit && platform::nowMs() < retryAt) platform::sleepMs(100);
             if (!g_cancel && !g_quit) {

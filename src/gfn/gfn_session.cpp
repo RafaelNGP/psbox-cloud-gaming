@@ -1044,6 +1044,158 @@ void GfnSessionClient::applySessionJson(const std::string& body, const std::stri
     }
 }
 
+bool GfnSessionClient::discoverActiveSessions(std::vector<DiscoveredGfnSession>& out, std::string& err) {
+    out.clear();
+    err.clear();
+
+    std::string cfgBase;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfgBase = trimTrailingSlash(cfg_.streamingBaseUrl);
+    }
+    if (cfgBase.empty()) {
+        err = "GFN streaming base URL is empty";
+        return false;
+    }
+
+    const auto candidates = auth::gfnCloudMatchCandidates(cfgBase);
+    for (size_t idx = 0; idx < candidates.size(); ++idx) {
+        const std::string cand = trimTrailingSlash(candidates[idx]);
+        net::Request req;
+        req.method = "GET";
+        req.url = cand + "/v2/session";
+        req.headers = buildHeaders(/*includeContentType=*/false, /*serverInfo=*/false);
+        req.timeoutMs = 12000;
+
+        net::Response r = net::perform(req);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lastStatus_ = r.status;
+        }
+        if (!r.ok()) {
+            err = "GFN active session discovery failed: " + describeError(r);
+            if (r.status == 0 || r.status >= 500) {
+                continue;
+            }
+            return false;
+        }
+
+        auto parsed = json::parse(r.body);
+        if (!parsed || !parsed->isObject()) {
+            err = "GFN active session discovery returned invalid JSON";
+            return false;
+        }
+        const json::Value& root = *parsed;
+        if (root["requestStatus"].isObject() && root["requestStatus"]["statusCode"].isNumber() &&
+            root["requestStatus"]["statusCode"].asInt(1) != 1) {
+            err = describeError(r);
+            return false;
+        }
+
+        std::vector<const json::Value*> sessionObjs;
+        if (root["sessions"].isArray()) {
+            for (const auto& item : root["sessions"].items()) {
+                if (item.isObject()) sessionObjs.push_back(&item);
+            }
+        } else if (root["session"].isObject()) {
+            sessionObjs.push_back(&root["session"]);
+        }
+
+        for (const json::Value* sessPtr : sessionObjs) {
+            const json::Value& sess = *sessPtr;
+            const std::string sid = sess["sessionId"].str();
+            if (sid.empty()) continue;
+
+            int parsedStatus = -1;
+            bool isReady = false;
+            const auto& statusVal = sess["status"];
+            if (statusVal.isNumber()) {
+                const int st = static_cast<int>(statusVal.asInt(-1));
+                if (st < 0 || st >= 7) continue;
+                parsedStatus = st;
+                isReady = (st == 2 || st == 3);
+            } else if (statusVal.isString()) {
+                const std::string st = upperAscii(statusVal.str());
+                if (st == "READY" || st == "RUNNING" || st == "PROVISIONED" || st == "ACTIVE" ||
+                    st == "STREAMING" || st == "CONNECTED" || st == "SEAT_READY") {
+                    parsedStatus = 2;
+                    isReady = true;
+                } else if (st == "PAUSED") {
+                    parsedStatus = 4;
+                } else if (st == "RESUMING") {
+                    parsedStatus = 6;
+                } else if (st == "QUEUED" || st == "PENDING" || st == "SETUP" || st == "SETTING_UP") {
+                    parsedStatus = 1;
+                } else if (st == "FAILED" || st == "ERROR" || st == "TERMINATED" || st == "CLOSED" ||
+                           st == "CANCELLED" || st == "EXPIRED" || st == "REJECTED" || st == "FINISHED") {
+                    continue;
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+
+            std::string appId;
+            auto extractAppId = [&](const json::Value& v) {
+                if (!appId.empty()) return;
+                if (v.isNumber()) {
+                    const int64_t n = v.asInt(0);
+                    if (n > 0) appId = std::to_string(n);
+                } else if (v.isString()) {
+                    appId = v.str();
+                }
+            };
+            if (sess["sessionRequestData"].isObject()) {
+                extractAppId(sess["sessionRequestData"]["appId"]);
+            }
+            extractAppId(sess["appId"]);
+            if (appId.empty()) continue;
+
+            std::string title;
+            if (sess["sessionRequestData"].isObject()) {
+                title = sess["sessionRequestData"]["internalTitle"].str();
+            }
+
+            int queuePos = -1;
+            if (sess["seatSetupInfo"].isObject() && sess["seatSetupInfo"]["queuePosition"].isNumber()) {
+                queuePos = static_cast<int>(sess["seatSetupInfo"]["queuePosition"].asInt(-1));
+            } else if (sess["sessionProgress"].isObject() && sess["sessionProgress"]["queuePosition"].isNumber()) {
+                queuePos = static_cast<int>(sess["sessionProgress"]["queuePosition"].asInt(-1));
+            } else if (sess["queuePosition"].isNumber()) {
+                queuePos = static_cast<int>(sess["queuePosition"].asInt(-1));
+            }
+
+            std::string controlBase;
+            if (sess["sessionControlInfo"].isObject()) {
+                const auto& control = sess["sessionControlInfo"];
+                const std::string host = control["ip"].isArray() ? control["ip"][0].str() : control["ip"].str();
+                const int64_t ctrlPort = control["port"].asInt(443);
+                if (!host.empty() && (ctrlPort == 443 || ctrlPort <= 0)) {
+                    controlBase = sanitizeTrustedSessionBase("https://" + host, cfgBase);
+                }
+            }
+
+            DiscoveredGfnSession d;
+            d.sessionId = sid;
+            d.appId = std::move(appId);
+            d.title = std::move(title);
+            d.controlBase = std::move(controlBase);
+            d.regionalBase = cand;
+            d.status = parsedStatus;
+            d.queuePosition = queuePos;
+            d.ready = isReady;
+            out.push_back(std::move(d));
+        }
+
+        XC_LOGI("GFN active session discovery: found=%zu host=%s",
+                out.size(), hostFromBaseUrl(cand).c_str());
+        return true;
+    }
+
+    return false;
+}
+
 bool GfnSessionClient::startSession(const std::string& appId, std::string& err, const std::string& title) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2456,7 +2608,8 @@ void clearPersistedGfnSession(const std::string& path) {
 
 bool isGfnSessionLimitExceededError(const std::string& rawError) {
     return rawError.find("SESSION_LIMIT_EXCEEDED_STATUS") != std::string::npos ||
-           rawError.find("4AF1201A") != std::string::npos;
+           rawError.find("4AF1201A") != std::string::npos ||
+           rawError.find("4AF1201B") != std::string::npos;
 }
 
 }  // namespace xc::gfn

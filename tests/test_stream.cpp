@@ -6038,6 +6038,195 @@ static void testTwccFeedbackGeneration() {
     }
 }
 
+static void testGfnDiscoverActiveSessions() {
+    using namespace xc::gfn;
+
+    // 1) Real ABYA GET /v2/session schema: active session, numeric appId, trusted controlBase,
+    //    terminated/failed sessions filtered out, untrusted controlBase sanitized to empty.
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-disc-1";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.method + " " + req.url);
+            net::Response r;
+            r.status = 200;
+            r.body = R"({
+                "requestStatus": {"statusCode": 1, "serverId": "NPA-ABY-MVD-01"},
+                "sessions": [
+                    {
+                        "sessionId": "sid-active-1",
+                        "status": 3,
+                        "sessionControlInfo": {"ip": "npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net", "port": 443},
+                        "seatSetupInfo": {"queuePosition": 0, "seatSetupEta": 0, "seatSetupStep": 4},
+                        "sessionRequestData": {"appId": 102427311, "internalTitle": "PAYDAY 3"}
+                    },
+                    {
+                        "sessionId": "sid-queued-evil",
+                        "status": 1,
+                        "sessionControlInfo": {"ip": "evil.example.com", "port": 443},
+                        "seatSetupInfo": {"queuePosition": 42},
+                        "sessionRequestData": {"appId": 999999}
+                    },
+                    {
+                        "sessionId": "sid-dead-num",
+                        "status": 7,
+                        "sessionRequestData": {"appId": 111111}
+                    },
+                    {
+                        "sessionId": "sid-dead-str",
+                        "status": "TERMINATED",
+                        "sessionRequestData": {"appId": 222222}
+                    }
+                ]
+            })";
+            return r;
+        });
+
+        GfnSessionClient client(cfg);
+        std::vector<DiscoveredGfnSession> found;
+        std::string err;
+        CHECK(client.discoverActiveSessions(found, err));
+        CHECK(hitUrls.size() == 1);
+        CHECK(hitUrls[0] == "GET https://latam-south.aby.geforcenow.nvidiagrid.net/v2/session");
+        CHECK(found.size() == 2);
+        CHECK(found[0].sessionId == "sid-active-1");
+        CHECK(found[0].appId == "102427311");
+        CHECK(found[0].title == "PAYDAY 3");
+        CHECK(found[0].status == 3);
+        CHECK(found[0].ready);
+        CHECK(found[0].queuePosition == 0);
+        CHECK(found[0].controlBase == "https://npa-aby-mvd-02.aby.geforcenow.nvidiagrid.net");
+        CHECK(found[0].regionalBase == "https://latam-south.aby.geforcenow.nvidiagrid.net");
+
+        CHECK(found[1].sessionId == "sid-queued-evil");
+        CHECK(found[1].appId == "999999");
+        CHECK(found[1].status == 1);
+        CHECK(!found[1].ready);
+        CHECK(found[1].queuePosition == 42);
+        CHECK(found[1].controlBase.empty());  // untrusted host rejected
+        net::setTestTransport({});
+    }
+
+    // 2) Empty sessions array returns true with empty vector.
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-disc-empty";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+        net::setTestTransport([](const net::Request&) {
+            net::Response r;
+            r.status = 200;
+            r.body = R"({"requestStatus":{"statusCode":1},"sessions":[]})";
+            return r;
+        });
+        GfnSessionClient client(cfg);
+        std::vector<DiscoveredGfnSession> found;
+        std::string err;
+        CHECK(client.discoverActiveSessions(found, err));
+        CHECK(found.empty());
+        net::setTestTransport({});
+    }
+
+    // 3) 401 returns false immediately with lastStatus() == 401 (no fallback).
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-disc-401";
+        cfg.streamingBaseUrl = "https://latam-south.aby.geforcenow.nvidiagrid.net";
+        int calls = 0;
+        net::setTestTransport([&](const net::Request&) {
+            ++calls;
+            net::Response r;
+            r.status = 401;
+            r.body = R"({"errorMessage":"unauthorized"})";
+            return r;
+        });
+        GfnSessionClient client(cfg);
+        std::vector<DiscoveredGfnSession> found;
+        std::string err;
+        CHECK(!client.discoverActiveSessions(found, err));
+        CHECK(client.lastStatus() == 401);
+        CHECK(calls == 1);
+        net::setTestTransport({});
+    }
+
+    // 4) 503 on partner primary falls back to next candidate host.
+    {
+        GfnSessionConfig cfg;
+        cfg.accessToken = "tok-disc-503";
+        cfg.streamingBaseUrl = "https://prod.aby.geforcenow.nvidiagrid.net";
+        std::vector<std::string> hitUrls;
+        net::setTestTransport([&](const net::Request& req) {
+            hitUrls.push_back(req.url);
+            net::Response r;
+            if (hitUrls.size() == 1) {
+                r.status = 503;
+                r.body = R"({"errorMessage":"unavailable"})";
+            } else {
+                r.status = 200;
+                r.body = R"({"requestStatus":{"statusCode":1},"sessions":[
+                    {"sessionId":"sid-fb","status":4,"sessionRequestData":{"appId":"55555"}}
+                ]})";
+            }
+            return r;
+        });
+        GfnSessionClient client(cfg);
+        std::vector<DiscoveredGfnSession> found;
+        std::string err;
+        CHECK(client.discoverActiveSessions(found, err));
+        CHECK(hitUrls.size() == 2);
+        CHECK(found.size() == 1);
+        CHECK(found[0].sessionId == "sid-fb");
+        CHECK(found[0].status == 4);
+        CHECK(!found[0].ready);
+        net::setTestTransport({});
+    }
+
+    // 5) 4AF1201B error code recognized as session limit exceeded.
+    CHECK(isGfnSessionLimitExceededError("HTTP 403: SESSION_LIMIT_EXCEEDED_STATUS 4AF1201B"));
+    CHECK(isGfnSessionLimitExceededError("HTTP 403: 4AF1201B"));
+}
+
+static void testTwccLargeGapBurstLoss() {
+    using namespace xc::stream;
+
+    TwccTracker tracker;
+    // Initial healthy burst (seqs 0..10)
+    for (uint16_t s = 0; s <= 10; ++s) {
+        tracker.recordPacket(s, 1000000ULL + s * 1000ULL, 0x2222u);
+    }
+    auto fb1 = tracker.buildFeedbackPacket(1060000ULL, 0x2222u, /*force=*/true);
+    CHECK(!fb1.empty());
+    CHECK(static_cast<uint16_t>((fb1[12] << 8) | fb1[13]) == 0);
+    CHECK(static_cast<uint16_t>((fb1[14] << 8) | fb1[15]) == 11);
+
+    // Simulate a 400-packet Wi-Fi stall/burst loss (next packet is 411..425)
+    for (uint16_t s = 411; s <= 425; ++s) {
+        tracker.recordPacket(s, 1400000ULL + (s - 411) * 1000ULL, 0x2222u);
+    }
+    // Must immediately emit a valid TWCC feedback packet covering the gap tail + received packets
+    auto fb2 = tracker.buildFeedbackPacket(1460000ULL, 0x2222u, /*force=*/true);
+    CHECK(!fb2.empty());
+    CHECK(fb2.size() % 4 == 0);
+    CHECK(fb2[1] == 205);
+    CHECK((fb2[0] & 0x1Fu) == 15);
+    const uint16_t base2 = static_cast<uint16_t>((fb2[12] << 8) | fb2[13]);
+    const uint16_t count2 = static_cast<uint16_t>((fb2[14] << 8) | fb2[15]);
+    // Should jump ahead to 411 - 64 = 347 so both leading loss and 411..425 are reported
+    CHECK(base2 == 347);
+    CHECK(count2 == 79);
+    CHECK(fb2[19] == 1);
+
+    // Subsequent packets continue emitting feedback cleanly with accurate unreported count
+    for (uint16_t s = 426; s <= 500; ++s) {
+        tracker.recordPacket(s, 1500000ULL + (s - 426) * 500ULL, 0x2222u);
+    }
+    auto fb3 = tracker.buildFeedbackPacket(1560000ULL, 0x2222u, /*force=*/false);
+    CHECK(!fb3.empty());
+    CHECK(static_cast<uint16_t>((fb3[12] << 8) | fb3[13]) == 426);
+    CHECK(fb3[19] == 2);
+}
+
 void runStreamTests() {
     testInputPacket();
     testTeredo();
@@ -6069,4 +6258,6 @@ void runStreamTests() {
     testFpsPacer();
     testAudioRtpTimeline();
     testTwccFeedbackGeneration();
+    testGfnDiscoverActiveSessions();
+    testTwccLargeGapBurstLoss();
 }
