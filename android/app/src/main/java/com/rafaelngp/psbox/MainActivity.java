@@ -9,6 +9,9 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -532,6 +535,24 @@ public class MainActivity extends SDLActivity {
 
     public static synchronized void refreshWifiLock() {
         updateWifiLock();
+    }
+
+    public static boolean hasActiveNetwork() {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) ctx = sMainInstance;
+            if (ctx == null) return true;
+            ConnectivityManager cm = (ConnectivityManager) ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network net = cm.getActiveNetwork();
+            if (net == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+            if (caps == null) return false;
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            Log.w(TAG, "hasActiveNetwork error: " + e.getMessage());
+            return true;
+        }
     }
 
     private static synchronized void updateWifiLock() {

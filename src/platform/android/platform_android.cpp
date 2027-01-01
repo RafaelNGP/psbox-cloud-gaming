@@ -138,6 +138,44 @@ void setAppForeground(bool fg) {
     }
 }
 
+bool hasInternetConnection() {
+#if defined(__ANDROID__)
+    typedef void* (*PFN_GetJNIEnv)();
+    typedef void* (*PFN_GetActivity)();
+    static auto pfnGetJNIEnv = reinterpret_cast<PFN_GetJNIEnv>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidJNIEnv"));
+    static auto pfnGetActivity = reinterpret_cast<PFN_GetActivity>(dlsym(RTLD_DEFAULT, "SDL_GetAndroidActivity"));
+    if (!pfnGetJNIEnv) return true;
+    auto* env = static_cast<JNIEnv*>(pfnGetJNIEnv());
+    if (!env) return true;
+    jclass cls = nullptr;
+    jobject activity = pfnGetActivity ? static_cast<jobject>(pfnGetActivity()) : nullptr;
+    if (activity) {
+        cls = env->GetObjectClass(activity);
+        env->DeleteLocalRef(activity);
+    }
+    if (!cls) {
+        cls = env->FindClass("com/rafaelngp/psbox/MainActivity");
+    }
+    if (!cls) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return true;
+    }
+    jboolean ok = JNI_TRUE;
+    jmethodID mid = env->GetStaticMethodID(cls, "hasActiveNetwork", "()Z");
+    if (mid) {
+        ok = env->CallStaticBooleanMethod(cls, mid);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        ok = JNI_TRUE;
+    }
+    env->DeleteLocalRef(cls);
+    return ok == JNI_TRUE;
+#else
+    return true;
+#endif
+}
+
 bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::string& err) {
     in_addr literal{};
     if (::inet_pton(AF_INET, host.c_str(), &literal) == 1) {
@@ -185,6 +223,14 @@ bool resolveIPv4(const std::string& host, std::vector<uint32_t>& addrs, std::str
         }
 
         const bool retryable = (lastRc == EAI_AGAIN || lastRc == EAI_NODATA || lastRc == EAI_NONAME);
+        if (attempt == 0 && !hasInternetConnection()) {
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_WARN, "PSBox",
+                                "android net: no active network while resolving %s", host.c_str());
+#endif
+            err = "No internet connection (Wi-Fi/network disconnected)";
+            return false;
+        }
         if (!retryable || attempt == 4) break;
 
         // If backgrounded during transition back from browser, wait briefly for foreground

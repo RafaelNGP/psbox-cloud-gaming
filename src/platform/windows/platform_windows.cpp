@@ -683,6 +683,7 @@ void extractSignalContext(void*, void*, uintptr_t& pc, uintptr_t& rbp, uintptr_t
 
 bool isAppInForeground() { return true; }
 void setAppForeground(bool) {}
+bool hasInternetConnection() { return true; }
 
 std::string systemLocale() {
 #if defined(_WIN32) || defined(__CYGWIN__)

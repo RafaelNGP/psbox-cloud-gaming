@@ -1422,6 +1422,7 @@ namespace xc::platform {
 void setLowLatencyNetwork(bool) {}
 bool isAppInForeground() { return true; }
 void setAppForeground(bool) {}
+bool hasInternetConnection() { return true; }
 void setBackgroundSessionActive(bool, const std::string&, const std::string&) {}
 
 void getCodeBounds(uintptr_t& base, uintptr_t& end) {

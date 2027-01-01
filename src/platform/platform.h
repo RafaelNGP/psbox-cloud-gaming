@@ -61,6 +61,10 @@ void setLowLatencyNetwork(bool on);
 // Android 15+ background UID DNS/network blocks).
 bool isAppInForeground();
 void setAppForeground(bool fg);
+// True when the OS reports an active network connection with internet
+// capability (checked via ConnectivityManager on Android; always true
+// elsewhere so resolution errors fall back to normal messaging).
+bool hasInternetConnection();
 // Android Foreground Service keep-alive while streaming or waiting in a cloud queue
 // so Android 15+ does not apply background UID eBPF socket/DNS restrictions.
 // No-op on non-Android platforms.

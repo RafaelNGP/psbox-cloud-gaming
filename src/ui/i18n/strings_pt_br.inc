@@ -797,7 +797,7 @@ constexpr Column kPortugueseBR = {
     "Catálogo", // GfnStoreToggleCatalog
     "Game Pass • Jogos Próprios • Remote Play", // OnboardingXboxSubtitle
     "Jogos próprios da Steam, Epic Games, Ubisoft, Xbox, EA, GOG, Battle.net e Gaijin", // OnboardingGfnSubtitle
-    "Falha na consulta DNS para os servidores da Microsoft. Verifique sua conexão com a internet e as configurações de DNS e tente novamente.", // DnsLookupFailedGeneric
+    "Não foi possível conectar aos servidores. Verifique sua conexão com a internet e tente novamente.", // DnsLookupFailedGeneric
     "Renderizador de Vídeo", // SwitchRenderer
     "Framebuffer + NEON (Emulador)", // SwitchRendererFramebuffer
     "deko3d (Hardware)", // SwitchRendererDeko3d
@@ -841,4 +841,7 @@ constexpr Column kPortugueseBR = {
     "Mostrar", // StreamKbShow
     "Texto digitado", // StreamKbTypeHint
     "%s: Mouse  •  %s: Teclado", // StreamMenuGfnShortcuts
+    "Sem conexão com a internet. Verifique seu Wi-Fi ou rede e tente novamente.", // NoInternetConnection
+    "Retomando sua sessão do GeForce NOW...", // GfnResumingSession
+    "O GeForce NOW informou que uma sessão anterior ainda está ativa ou que o limite de sessões foi atingido (4AF1201A). Aguarde alguns minutos ou encerre a sessão em outro dispositivo e tente novamente.", // GfnSessionLimitExceeded
 };

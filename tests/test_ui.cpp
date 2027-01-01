@@ -3420,6 +3420,15 @@ static void testStreamKeyboard951CrossPlatformFeatures() {
         xc::ui::setLanguage(static_cast<Language>(l));
         CHECK(std::strlen(xc::ui::tr(xc::ui::Str::StreamKbOk)) > 0);
         CHECK(std::strlen(xc::ui::tr(xc::ui::Str::StreamMenuGfnShortcuts)) > 0);
+        auto containsDns = [](const char* s) {
+            std::string lower(s ? s : "");
+            for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return lower.find("dns") != std::string::npos;
+        };
+        const char* genericNet = xc::ui::tr(xc::ui::Str::DnsLookupFailedGeneric);
+        const char* noNet = xc::ui::tr(xc::ui::Str::NoInternetConnection);
+        CHECK(genericNet && genericNet[0] != '\0' && !containsDns(genericNet));
+        CHECK(noNet && noNet[0] != '\0' && !containsDns(noNet));
     }
     xc::ui::setLanguage(Language::PortugueseBR);
     kb.open();
@@ -3751,6 +3760,19 @@ static void testGfnServicePlayErrorAndLockFreeScreen() {
     CHECK(!limMsg.empty());
     CHECK(limMsg == ui::tr(ui::Str::GfnLimitedModeDenied));
     CHECK(limMsg.find("8A91000D") != std::string::npos);
+
+    const std::string limitExceededMsg =
+        ui::formatGfnServicePlayError("GFN session start failed: HTTP 403: SESSION_LIMIT_EXCEEDED_STATUS 4AF1201A");
+    CHECK(!limitExceededMsg.empty());
+    CHECK(limitExceededMsg == ui::tr(ui::Str::GfnSessionLimitExceeded));
+    CHECK(limitExceededMsg.find("4AF1201A") != std::string::npos);
+
+    for (int i = 0; i < static_cast<int>(ui::Language::Count); ++i) {
+        ui::setLanguage(static_cast<ui::Language>(i));
+        CHECK(std::string(ui::tr(ui::Str::GfnResumingSession)).size() > 0);
+        CHECK(std::string(ui::tr(ui::Str::GfnSessionLimitExceeded)).find("4AF1201A") != std::string::npos);
+    }
+    ui::setLanguage(ui::Language::English);
 
     CHECK(ui::formatGfnServicePlayError("unrelated error").empty());
 
@@ -4547,6 +4569,137 @@ static void testHideUndoWithR3() {
     CHECK(std::find(undoEv.hidden.begin(), undoEv.hidden.end(), "P_HIDE_1") == undoEv.hidden.end());
 }
 
+static void testCompact43AndExtraLargeResponsiveBounds() {
+    using namespace xc::ui;
+    const Language prevLang = xc::ui::language();
+    const bool prevKb = xc::ui::g_keyboardHints;
+    xc::ui::g_keyboardHints = false;
+
+    Fonts fonts;
+    fonts.load("assets/fonts");
+    ImageCache images([] {});
+    AppUi app(fonts, images);
+    app.setCompact43(true);
+    UiCaps caps;
+    caps.openUrl = true;
+    app.setCaps(caps);
+    SettingsChoice sc;
+    sc.uiScale = 2;  // Extra Large (130%), matching compact 640x480 handheld default
+    app.setSettings(sc);
+    PadSlots pads{};
+    pads[0].connected = true;
+    app.setPads(pads);
+
+    auto hasVariedPixels = [](const Canvas& c) {
+        const uint32_t* p = c.data();
+        const size_t n = static_cast<size_t>(c.bufferWidth()) * static_cast<size_t>(c.bufferHeight());
+        if (n == 0) return false;
+        const uint32_t first = p[0];
+        for (size_t i = 1; i < n; ++i) {
+            if (p[i] != first) return true;
+        }
+        return false;
+    };
+
+    const Color kSentinel = rgba(0xDE, 0xAD, 0xBE, 0xFF);
+    auto countSideOverflowPixels = [&](const Canvas& c) {
+        int bad = 0;
+        const uint32_t* p = c.data();
+        const int w = c.bufferWidth();
+        // Outside compact 4:3 crop [240..1680]: AppUi::render clips strictly to {240, 0, 1440, 1080},
+        // so sentinel pixels outside the crop must remain completely untouched.
+        for (int y = 0; y < 1080; ++y) {
+            for (int x = 0; x < 240; ++x) {
+                if (p[static_cast<size_t>(y) * w + x] != kSentinel) ++bad;
+            }
+            for (int x = 1680; x < 1920; ++x) {
+                if (p[static_cast<size_t>(y) * w + x] != kSentinel) ++bad;
+            }
+        }
+        return bad;
+    };
+
+    const char* dumpDir = std::getenv("PSBOX_DUMP_COMPACT43");
+    auto maybeDump = [&](const Canvas& c, const char* name) {
+        if (!dumpDir || !*dumpDir) return;
+        std::string path = std::string(dumpDir) + "/" + name + ".ppm";
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return;
+        const uint32_t* px = c.data();
+        const int w = c.bufferWidth();
+        const int cropX = 240, cropW = 1440, cropH = 1080;
+        std::fprintf(f, "P6\n%d %d\n255\n", cropW, cropH);
+        std::vector<uint8_t> row(static_cast<size_t>(cropW) * 3);
+        for (int y = 0; y < cropH; ++y) {
+            for (int x = 0; x < cropW; ++x) {
+                uint32_t p = px[static_cast<size_t>(y) * w + (cropX + x)];
+                row[static_cast<size_t>(x) * 3 + 0] = static_cast<uint8_t>(p & 0xFF);
+                row[static_cast<size_t>(x) * 3 + 1] = static_cast<uint8_t>((p >> 8) & 0xFF);
+                row[static_cast<size_t>(x) * 3 + 2] = static_cast<uint8_t>((p >> 16) & 0xFF);
+            }
+            std::fwrite(row.data(), 1, row.size(), f);
+        }
+        std::fclose(f);
+    };
+
+    Canvas canvas(1920, 1080);
+    for (int l = 0; l < static_cast<int>(Language::Count); ++l) {
+        const auto lang = static_cast<Language>(l);
+        xc::ui::setLanguage(lang);
+
+        // 1. SignIn (Xbox)
+        canvas.clear(kSentinel);
+        app.showSignInProvider(xc::provider::ProviderKind::XboxCloud, "AB12CD34", "https://www.microsoft.com/link");
+        app.render(canvas, 1000);
+        CHECK(countSideOverflowPixels(canvas) == 0);
+        if (lang == Language::PortugueseBR) maybeDump(canvas, "signin_xbox_ptbr_43");
+
+        // 2. SignIn (GeForce NOW) with longer URL and code
+        canvas.clear(kSentinel);
+        app.showSignInProvider(xc::provider::ProviderKind::GeForceNow, "ABCD-EFGH-1234",
+                               "https://login.nvidia.com/authorize?device=ABCDEF123456");
+        app.render(canvas, 1000);
+        CHECK(countSideOverflowPixels(canvas) == 0);
+        if (lang == Language::PortugueseBR) maybeDump(canvas, "signin_gfn_ptbr_43");
+
+        // 3. Splash with long status message
+        canvas.clear(kSentinel);
+        app.showSplash("Verifying your account and synchronizing your cloud gaming catalog...");
+        app.render(canvas, 1000);
+        CHECK(countSideOverflowPixels(canvas) == 0);
+        if (lang == Language::PortugueseBR) maybeDump(canvas, "splash_ptbr_43");
+
+        // 4. Error with QR URL
+        canvas.clear(kSentinel);
+        app.showError("Não foi possível conectar aos servidores. Verifique sua conexão com a internet e tente novamente.",
+                      "https://github.com/RafaelNGP/psbox-cloud-gaming/issues");
+        app.render(canvas, 1000);
+        CHECK(countSideOverflowPixels(canvas) == 0);
+        if (lang == Language::PortugueseBR) maybeDump(canvas, "error_ptbr_43");
+
+        // 5. Onboarding
+        canvas.clear(kSentinel);
+        app.showOnboarding();
+        app.render(canvas, 1000);
+        CHECK(hasVariedPixels(canvas));
+        if (lang == Language::PortugueseBR) maybeDump(canvas, "onboarding_ptbr_43");
+    }
+
+    // Also render scaleDiv=2 (960x540 backing canvas, same as real 640x480 RG DS) for pt-BR.
+    xc::ui::setLanguage(Language::PortugueseBR);
+    Canvas half(1920, 1080, rgba(0, 0, 0, 0), 2);
+    app.showSignInProvider(xc::provider::ProviderKind::GeForceNow, "WXYZ-7890",
+                           "https://login.nvidia.com/authorize?device=WXYZ7890");
+    app.render(half, 1000);
+    CHECK(hasVariedPixels(half));
+    app.showOnboarding();
+    app.render(half, 1000);
+    CHECK(hasVariedPixels(half));
+
+    xc::ui::g_keyboardHints = prevKb;
+    xc::ui::setLanguage(prevLang);
+}
+
 void runUiTests() {
     testStrings();
     testAccentColor();
@@ -4589,4 +4742,5 @@ void runUiTests() {
     testLote3KoreanI18nAndLayoutFixes();
     testGfnShowAllBrowseAndOwnedIndex();
     testHideUndoWithR3();
+    testCompact43AndExtraLargeResponsiveBounds();
 }

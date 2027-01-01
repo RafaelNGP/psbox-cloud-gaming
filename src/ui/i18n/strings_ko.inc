@@ -797,7 +797,7 @@ constexpr Column kKorean = {
     "카탈로그", // GfnStoreToggleCatalog
     "Game Pass • 보유 게임 • Remote Play", // OnboardingXboxSubtitle
     "Steam, Epic Games, Ubisoft, Xbox, EA, GOG, Battle.net, Gaijin 보유 게임", // OnboardingGfnSubtitle
-    "Microsoft 서버에 대한 DNS 조회에 실패했습니다. 인터넷 연결과 DNS 설정을 확인한 후 다시 시도하세요.", // DnsLookupFailedGeneric
+    "서버에 연결할 수 없습니다. 인터넷 연결을 확인한 후 다시 시도하세요.", // DnsLookupFailedGeneric
     "비디오 렌더러", // SwitchRenderer
     "Framebuffer + NEON (에뮬레이터)", // SwitchRendererFramebuffer
     "deko3d (하드웨어)", // SwitchRendererDeko3d
@@ -841,4 +841,7 @@ constexpr Column kKorean = {
     "표시", // StreamKbShow
     "입력 미리보기", // StreamKbTypeHint
     "%s: 마우스  •  %s: 키보드", // StreamMenuGfnShortcuts
+    "인터넷에 연결되어 있지 않습니다. Wi-Fi 또는 네트워크 연결을 확인한 후 다시 시도하세요.", // NoInternetConnection
+    "GeForce NOW 세션을 재개하는 중...", // GfnResumingSession
+    "GeForce NOW에 이전 세션이 아직 활성 상태이거나 세션 한도에 도달했습니다(4AF1201A). 몇 분 기다리거나 다른 기기의 세션을 종료한 뒤 다시 시도해 주세요.", // GfnSessionLimitExceeded
 };

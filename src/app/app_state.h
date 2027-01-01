@@ -49,6 +49,9 @@ inline std::string accountPath() { return userFilePath("account", "account.json"
 inline std::string libraryCachePath() { return userFilePath("library_cache", "library_cache.json"); }
 inline std::string gfnAccountPath() { return userFilePath("gfn_account", "gfn_account.json"); }
 inline std::string gfnLibraryCachePath() { return userFilePath("gfn_library", "gfn_library.json"); }
+inline std::string gfnActiveSessionPath() {
+    return userFilePath("gfn_active_session", "gfn_active_session.json");
+}
 inline std::string epicSyncCredsPath() { return userFilePath("epic_sync", "epic_sync.json"); }
 inline std::string gogSyncCredsPath() { return userFilePath("gog_sync", "gog_sync.json"); }
 inline std::string gfnSyncedOwnedPath() { return userFilePath("gfn_synced_owned", "gfn_synced_owned.json"); }

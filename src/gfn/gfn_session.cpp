@@ -4,12 +4,14 @@
 
 #include "net/http.h"
 #include "platform/platform.h"
+#include "util/fs.h"
 #include "util/json.h"
 #include "util/log.h"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -313,6 +315,16 @@ bool trustedGridHost(const std::string& host) {
     if (host.size() <= suffix.size() || host.find_first_not_of(
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) return false;
     return upperAscii(host.substr(host.size() - suffix.size())) == suffix;
+}
+
+std::string sanitizeTrustedSessionBase(const std::string& candidate, const std::string& cfgBase) {
+    if (candidate.empty()) return {};
+    net::Url u;
+    if (!net::Url::parse(trimTrailingSlash(candidate), u)) return {};
+    if (u.scheme != "https" || (u.port != 443 && u.port != 0) || u.host.empty()) return {};
+    const bool matchesCfg = !cfgBase.empty() && upperAscii(u.host) == upperAscii(hostFromBaseUrl(cfgBase));
+    if (!trustedGridHost(u.host) && !matchesCfg) return {};
+    return "https://" + u.host;
 }
 
 std::string generateDeviceId() {
@@ -927,24 +939,35 @@ void GfnSessionClient::applySessionJson(const std::string& body, const std::stri
     const auto& statusVal = sess["status"];
     if (statusVal.isNumber()) {
         const int st = static_cast<int>(statusVal.asInt(0));
+        sessionStatus_ = st;
         if (st == 2 || st == 3) {
             ready_ = true;
             failed_ = false;
-        } else if (st < 0 || st >= 4) {
-            ready_ = false;
-            failed_ = true;
-        } else if (st == 1) {
+        } else if (st == 1 || st == 4 || st == 5 || st == 6) {
             ready_ = false;
             failed_ = false;
+        } else if (st < 0 || st >= 7) {
+            ready_ = false;
+            failed_ = true;
         }
     } else if (statusVal.isString()) {
         const std::string st = upperAscii(statusVal.str());
         if (st == "READY" || st == "RUNNING" || st == "PROVISIONED" || st == "ACTIVE" ||
             st == "STREAMING" || st == "CONNECTED" || st == "SEAT_READY") {
+            sessionStatus_ = 2;
             ready_ = true;
             failed_ = false;
+        } else if (st == "PAUSED") {
+            sessionStatus_ = 4;
+            ready_ = false;
+            failed_ = false;
+        } else if (st == "RESUMING") {
+            sessionStatus_ = 6;
+            ready_ = false;
+            failed_ = false;
         } else if (st == "FAILED" || st == "ERROR" || st == "TERMINATED" || st == "CLOSED" ||
-                   st == "CANCELLED" || st == "EXPIRED" || st == "REJECTED") {
+                   st == "CANCELLED" || st == "EXPIRED" || st == "REJECTED" || st == "FINISHED") {
+            sessionStatus_ = 7;
             ready_ = false;
             failed_ = true;
         } else {
@@ -1023,6 +1046,7 @@ bool GfnSessionClient::startSession(const std::string& appId, std::string& err, 
         controlBase_.clear();
         regionalBase_.clear();
         lastStatus_ = 0;
+        sessionStatus_ = -1;
         queuePosition_ = -1;
         initialQueuePosition_ = -1;
         lowestQueuePosition_ = -1;
@@ -1302,10 +1326,10 @@ bool GfnSessionClient::pollSessionStatus(std::string& err) {
         std::lock_guard<std::mutex> lock(mutex_);
         lastStatus_ = r.status;
     }
-    if (!r.ok() && r.status == 503 && !fallbackUrl.empty()) {
+    if (!r.ok() && (r.status == 503 || r.status == 502 || r.status == 504 || r.status == 0) && !fallbackUrl.empty()) {
         const std::string primaryErr = describeError(r);
-        XC_LOGW("GFN session poll 503 on %s (%s); retrying via regional host %s",
-                hostFromBaseUrl(activeControl).c_str(), primaryErr.c_str(),
+        XC_LOGW("GFN session poll %d on %s (%s); retrying via regional host %s",
+                r.status, hostFromBaseUrl(activeControl).c_str(), primaryErr.c_str(),
                 hostFromBaseUrl(regionalBase).c_str());
         net::Request fallbackReq;
         fallbackReq.method = "GET";
@@ -2052,25 +2076,372 @@ void GfnSessionClient::stopSession() {
         pendingRemoteIce_.clear();
     }
 
-    std::string url;
+    std::string primaryBase;
+    std::string regionalBase;
     std::string sid;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (sessionId_.empty()) return;
         sid = sessionId_;
-        url = (controlBase_.empty() ? cfg_.streamingBaseUrl : controlBase_) + "/v2/session/" + net::urlEncode(sid);
+        regionalBase = trimTrailingSlash(!regionalBase_.empty() ? regionalBase_ : cfg_.streamingBaseUrl);
+        primaryBase = trimTrailingSlash(controlBase_.empty() ? regionalBase : controlBase_);
         sessionId_.clear();
         ready_ = false;
     }
 
+    const std::string encodedSid = net::urlEncode(sid);
     net::Request req;
     req.method = "DELETE";
-    req.url = std::move(url);
+    req.url = primaryBase + "/v2/session/" + encodedSid;
     req.headers = buildHeaders(false);
     req.timeoutMs = 3000;
 
     net::Response r = net::perform(req);
+    if (!r.ok() && r.status != 404 && !regionalBase.empty() && regionalBase != primaryBase) {
+        net::Request fallbackReq;
+        fallbackReq.method = "DELETE";
+        fallbackReq.url = regionalBase + "/v2/session/" + encodedSid;
+        fallbackReq.headers = buildHeaders(false);
+        fallbackReq.timeoutMs = 3000;
+        net::Response r2 = net::perform(fallbackReq);
+        XC_LOGI("GFN session stopped via fallback (%s)", r2.ok() ? "ok" : describeError(r2).c_str());
+        return;
+    }
     XC_LOGI("GFN session stopped (%s)", r.ok() ? "ok" : describeError(r).c_str());
+}
+
+void GfnSessionClient::attachSession(const std::string& sessionId, const std::string& controlBase,
+                                     const std::string& regionalBase) {
+    {
+        std::lock_guard<std::mutex> wsLock(wsMutex_);
+        if (ws_) {
+            ws_->close();
+            ws_.reset();
+        }
+        wsTerminated_ = false;
+        lastHbSentMs_ = 0;
+        ackId_ = 0;
+        remoteInput_ = {};
+        pendingRemoteOffer_.clear();
+        pendingRemoteIce_.clear();
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    sessionId_ = sessionId;
+    const std::string fallbackBase = trimTrailingSlash(cfg_.streamingBaseUrl);
+    const std::string safeRegional = sanitizeTrustedSessionBase(regionalBase, fallbackBase);
+    regionalBase_ = safeRegional.empty() ? fallbackBase : safeRegional;
+    controlBase_ = sanitizeTrustedSessionBase(controlBase, fallbackBase);
+    lastStatus_ = 0;
+    sessionStatus_ = -1;
+    queuePosition_ = -1;
+    initialQueuePosition_ = -1;
+    lowestQueuePosition_ = -1;
+    pendingSpikePosition_ = -1;
+    pendingSpikeCount_ = 0;
+    queueEtaSeconds_ = -1;
+    lastLoggedQueuePos_ = -1;
+    lastLoggedControlHost_.clear();
+    lastLoggedStateKey_.clear();
+    ready_ = false;
+    failed_ = false;
+    errorMessage_.clear();
+    wsHost_.clear();
+    wsUrl_.clear();
+    iceServers_.clear();
+    mediaIp_.clear();
+    mediaPort_ = 0;
+}
+
+bool GfnSessionClient::claimResumeSession(const std::string& appId, std::string& err, const std::string& title) {
+    err.clear();
+    std::string sid;
+    std::string activeControl;
+    std::string regionalBase;
+    GfnSessionConfig cfgCopy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sid = sessionId_;
+        activeControl = controlBase_;
+        regionalBase = !regionalBase_.empty() ? regionalBase_ : cfg_.streamingBaseUrl;
+        cfgCopy = cfg_;
+    }
+    if (sid.empty()) {
+        err = "GFN session is not active";
+        return false;
+    }
+
+    json::Value ctrls = json::Value::array();
+    ctrls.push(2);
+
+    json::Value srd = json::Value::object();
+    int64_t numericAppId = 0;
+    const bool startsWithDigit = !appId.empty() && appId.front() >= '0' && appId.front() <= '9';
+    if (startsWithDigit) {
+        const char* begin = appId.data();
+        const char* end = begin + appId.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, numericAppId);
+        if (ec == std::errc{} && ptr == end) {
+            srd.set("appId", numericAppId);
+        } else {
+            srd.set("appId", appId);
+        }
+    } else {
+        srd.set("appId", appId);
+    }
+
+    json::Value metadata = json::Value::array();
+    auto addMeta = [&](const char* key, const std::string& value) {
+        auto field = json::Value::object();
+        field.set("key", key);
+        field.set("value", value);
+        metadata.push(std::move(field));
+    };
+    addMeta("SubSessionId", generateDeviceId());
+    addMeta("wssignaling", "1");
+    addMeta("GSStreamerType", "WebRTC");
+    addMeta("surroundAudioInfo", "2");
+    srd.set("metaData", std::move(metadata));
+    srd.set("audioMode", 2);
+    srd.set("remoteControllersBitmap", 1);
+    srd.set("sdrHdrMode", 0);
+    srd.set("networkTestSessionId", nullptr);
+    srd.set("availableSupportedControllers", std::move(ctrls));
+    srd.set("preferredController", 2);
+    srd.set("clientVersion", "30.0");
+    srd.set("deviceHashId", cfgCopy.deviceId);
+    srd.set("internalTitle", title.empty() ? json::Value{} : json::Value(title));
+    srd.set("clientPlatformName", cfgCopy.clientType == "BROWSER" ? "browser" : cfgCopy.deviceOs == "LINUX" ? "Linux" : cfgCopy.deviceOs);
+    srd.set("surroundAudioInfo", 0);
+    srd.set("clientTimezoneOffset", 0);
+    srd.set("clientIdentification", "GFN-PC");
+    srd.set("parentSessionId", nullptr);
+    srd.set("streamerVersion", 1);
+    srd.set("secureRTSPSupported", false);
+    srd.set("sdkVersion", "1.0");
+    srd.set("enhancedStreamMode", 1);
+    srd.set("appLaunchMode", 1);
+    srd.set("enablePersistingInGameSettings", true);
+
+    json::Value root = json::Value::object();
+    root.set("action", 2);
+    root.set("data", "RESUME");
+    root.set("sessionRequestData", std::move(srd));
+    root.set("metaData", nullptr);
+    root.set("adUpdates", nullptr);
+
+    const std::string encodedSid = net::urlEncode(sid);
+    const std::string langCode = cfgCopy.languageCode.empty() ? std::string("en_US") : cfgCopy.languageCode;
+    const std::string kbdLayout = cfgCopy.keyboardLayout.empty() ? std::string("en-US") : cfgCopy.keyboardLayout;
+    const std::string query = "?keyboardLayout=" + kbdLayout + "&languageCode=" + langCode;
+    const std::string primaryBase = trimTrailingSlash(activeControl.empty() ? regionalBase : activeControl);
+    const std::string safeRegional = trimTrailingSlash(regionalBase);
+    std::string fallbackUrl;
+    if (!activeControl.empty() && !safeRegional.empty() && primaryBase != safeRegional) {
+        fallbackUrl = safeRegional + "/v2/session/" + encodedSid + query;
+    }
+
+    const std::string body = root.dump();
+    net::Request req;
+    req.method = "PUT";
+    req.url = primaryBase + "/v2/session/" + encodedSid + query;
+    req.headers = buildHeaders(true);
+    req.body = body;
+    req.timeoutMs = 15000;
+
+    std::string usedBase = primaryBase;
+    net::Response resp = net::perform(req);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lastStatus_ = resp.status;
+    }
+    if (!resp.ok() && (resp.status == 503 || resp.status == 502 || resp.status == 504 || resp.status == 0) &&
+        !fallbackUrl.empty()) {
+        XC_LOGW("GFN resume claim %d on %s; retrying via regional host %s",
+                resp.status, hostFromBaseUrl(primaryBase).c_str(), hostFromBaseUrl(safeRegional).c_str());
+        net::Request fallbackReq;
+        fallbackReq.method = "PUT";
+        fallbackReq.url = std::move(fallbackUrl);
+        fallbackReq.headers = buildHeaders(true);
+        fallbackReq.body = body;
+        fallbackReq.timeoutMs = 15000;
+        net::Response r2 = net::perform(fallbackReq);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lastStatus_ = r2.status;
+            if (r2.ok()) controlBase_ = safeRegional;
+        }
+        resp = std::move(r2);
+        usedBase = safeRegional;
+    }
+
+    auto parsed = json::parse(resp.body);
+    const bool isNotPaused = parsed && parsed->isObject() &&
+                             resp.status != 401 && resp.status != 403 &&
+                             ((*parsed)["requestStatus"]["statusCode"].asInt(0) == 34 ||
+                              (*parsed)["requestStatus"]["statusDescription"].str().find("SESSION_NOT_PAUSED") !=
+                                  std::string::npos);
+    if (isNotPaused) {
+        XC_LOGI("GFN resume claim: seat already live (SESSION_NOT_PAUSED); polling fresh state");
+        std::lock_guard<std::mutex> lock(mutex_);
+        ready_ = false;
+        return true;
+    }
+    if (!resp.ok()) {
+        err = "GFN session resume failed: " + describeError(resp);
+        return false;
+    }
+    if (parsed && parsed->isObject() &&
+        (*parsed)["requestStatus"].isObject() &&
+        (*parsed)["requestStatus"]["statusCode"].isNumber()) {
+        const int64_t code = (*parsed)["requestStatus"]["statusCode"].asInt(1);
+        if (code != 1 && code != 34) {
+            err = "GFN session resume failed: " + describeError(resp);
+            return false;
+        }
+    }
+
+    applySessionJson(resp.body, hostFromBaseUrl(usedBase));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ready_ = false;  // Require a fresh GET /v2/session/{sid} before connecting WebSocket.
+    }
+    XC_LOGI("GFN resume claim accepted (PUT action=2 RESUME); polling for fresh ready status");
+    return true;
+}
+
+void GfnSessionClient::detachSession() {
+    {
+        std::lock_guard<std::mutex> wsLock(wsMutex_);
+        if (ws_) {
+            ws_->close();
+            ws_.reset();
+        }
+        wsTerminated_ = false;
+        lastHbSentMs_ = 0;
+        ackId_ = 0;
+        remoteInput_ = {};
+        pendingRemoteOffer_.clear();
+        pendingRemoteIce_.clear();
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sessionId_.empty()) return;
+    sessionId_.clear();
+    ready_ = false;
+    XC_LOGI("GFN session detached (kept active on server for resume)");
+}
+
+bool GfnSessionClient::terminateRemoteSession(const std::string& sessionId, const std::string& controlBase,
+                                              const std::string& regionalBase, std::string& err) {
+    err.clear();
+    if (sessionId.empty()) return true;
+
+    std::string cfgBase;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfgBase = trimTrailingSlash(cfg_.streamingBaseUrl);
+    }
+    const std::string safeControl = sanitizeTrustedSessionBase(controlBase, cfgBase);
+    std::string safeRegional = sanitizeTrustedSessionBase(regionalBase, cfgBase);
+    if (safeRegional.empty()) safeRegional = cfgBase;
+    const std::string primaryBase = safeControl.empty() ? safeRegional : safeControl;
+    const std::string encodedSid = net::urlEncode(sessionId);
+
+    net::Request req;
+    req.method = "DELETE";
+    req.url = primaryBase + "/v2/session/" + encodedSid;
+    req.headers = buildHeaders(false);
+    req.timeoutMs = 5000;
+
+    net::Response r = net::perform(req);
+    if (r.ok() || r.status == 404) return true;
+
+    if (!safeControl.empty() && !safeRegional.empty() && safeControl != safeRegional) {
+        net::Request fallbackReq;
+        fallbackReq.method = "DELETE";
+        fallbackReq.url = safeRegional + "/v2/session/" + encodedSid;
+        fallbackReq.headers = buildHeaders(false);
+        fallbackReq.timeoutMs = 5000;
+        net::Response r2 = net::perform(fallbackReq);
+        if (r2.ok() || r2.status == 404) return true;
+        err = describeError(r2);
+        return false;
+    }
+    err = describeError(r);
+    return false;
+}
+
+std::string GfnSessionClient::activeControlBase() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return controlBase_;
+}
+
+std::string GfnSessionClient::activeRegionalBase() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !regionalBase_.empty() ? regionalBase_ : cfg_.streamingBaseUrl;
+}
+
+uint64_t gfnCurrentEpochMs() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
+
+bool isPersistedGfnSessionExpired(const PersistedGfnSession& s, uint64_t nowEpochMs, uint64_t maxAgeMs) {
+    return s.savedAtEpochMs > 0 && nowEpochMs > s.savedAtEpochMs &&
+           (nowEpochMs - s.savedAtEpochMs) > maxAgeMs;
+}
+
+bool savePersistedGfnSession(const std::string& path, const PersistedGfnSession& s) {
+    if (path.empty() || s.sessionId.empty() || s.appId.empty()) return false;
+    json::Value root = json::Value::object();
+    root.set("version", 1);
+    root.set("sessionId", s.sessionId);
+    root.set("appId", s.appId);
+    root.set("productId", s.productId);
+    root.set("gameName", s.gameName);
+    root.set("tileUrl", s.tileUrl);
+    root.set("userId", s.userId);
+    root.set("providerName", s.providerName);
+    root.set("controlBase", s.controlBase);
+    root.set("regionalBase", s.regionalBase);
+    root.set("savedAtEpochMs", static_cast<double>(s.savedAtEpochMs));
+    return fs::writeFileAtomicPrivate(path, root.dump());
+}
+
+bool loadPersistedGfnSession(const std::string& path, PersistedGfnSession& out) {
+    out = {};
+    if (path.empty()) return false;
+    std::string raw;
+    if (!fs::readFile(path, raw) || raw.empty()) return false;
+    auto parsed = json::parse(raw);
+    if (!parsed || !parsed->isObject()) return false;
+    const json::Value& root = *parsed;
+    out.sessionId = root["sessionId"].str();
+    out.appId = root["appId"].str();
+    out.productId = root["productId"].str();
+    out.gameName = root["gameName"].str();
+    out.tileUrl = root["tileUrl"].str();
+    out.userId = root["userId"].str();
+    out.providerName = root["providerName"].str();
+    out.controlBase = root["controlBase"].str();
+    out.regionalBase = root["regionalBase"].str();
+    const double saved = root["savedAtEpochMs"].asNumber(0.0);
+    out.savedAtEpochMs = saved > 0.0 ? static_cast<uint64_t>(saved) : 0ULL;
+    if (out.sessionId.empty() || out.appId.empty()) {
+        out = {};
+        return false;
+    }
+    return true;
+}
+
+void clearPersistedGfnSession(const std::string& path) {
+    if (!path.empty()) fs::removeFile(path);
+}
+
+bool isGfnSessionLimitExceededError(const std::string& rawError) {
+    return rawError.find("SESSION_LIMIT_EXCEEDED_STATUS") != std::string::npos ||
+           rawError.find("4AF1201A") != std::string::npos;
 }
 
 }  // namespace xc::gfn

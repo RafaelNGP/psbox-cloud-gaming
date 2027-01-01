@@ -18,6 +18,7 @@
 #include "auth/account_seal.h"
 #include "auth/gfn_auth.h"
 #include "gfn/gfn_client.h"
+#include "gfn/gfn_session.h"
 #include "gfn/store_sync.h"
 #include "net/http.h"
 #include "platform/platform.h"
@@ -114,6 +115,26 @@ GfnProviderRollback g_gfnProviderRollback;
 std::atomic<bool> g_gfnLinkCancel{false};
 
 namespace {
+
+bool isNoInternetError(const std::string& err) {
+    return err.find("No internet connection") != std::string::npos ||
+           !platform::hasInternetConnection();
+}
+
+const char* networkLookupMessage(const std::string& err) {
+    if (!platform::isPS5() && !platform::isPS4() && isNoInternetError(err)) {
+        return ui::tr(ui::Str::NoInternetConnection);
+    }
+    if (platform::isPS5()) return ui::tr(ui::Str::DnsBlockedNanoDns);
+    if (platform::isPS4()) return ui::tr(ui::Str::DnsLookupFailedPs4);
+    return ui::tr(ui::Str::DnsLookupFailedGeneric);
+}
+
+bool isDnsOrSinkholeError(const std::string& err) {
+    return err.find("DNS lookup failed") != std::string::npos ||
+           err.find("0x8041013d") != std::string::npos ||
+           err.find("0x804101e1") != std::string::npos;
+}
 
 std::string gfnTierLabel(provider::GfnTier tier) {
     switch (tier) {
@@ -966,15 +987,23 @@ bool signInGfnInteractive(auth::GfnAuthManager& gfnAm, bool forceInteractive = f
             }
             return false;
         }
+        std::string gfnErrMsg;
+        if (net::lastTlsProblem() == net::TlsProblem::Clock) {
+            gfnErrMsg = ui::clockWarning(shell::caps().console, false, net::todayText());
+        } else if (isNoInternetError(err) || isDnsOrSinkholeError(err)) {
+            gfnErrMsg = networkLookupMessage(err);
+        } else {
+            gfnErrMsg = ui::trf(ui::Str::SignInFailed, err);
+        }
         const auto snap = accountStatusSnapshot();
         if (snap.xboxConnected || snap.gfnConnected) {
             g_ui->showAccountCenter();
-            platform::notify(ui::trf(ui::Str::SignInFailed, err));
+            platform::notify(gfnErrMsg);
         } else if (g_ui->screen() == ui::Screen::Home || g_ui->screen() == ui::Screen::AccountCenter ||
                    g_ui->screen() == ui::Screen::Loft) {
-            platform::notify(ui::trf(ui::Str::SignInFailed, err));
+            platform::notify(gfnErrMsg);
         } else {
-            g_ui->showError(ui::trf(ui::Str::SignInFailed, err));
+            g_ui->showError(gfnErrMsg);
         }
         return false;
     }
@@ -1001,6 +1030,7 @@ bool signInGfnInteractive(auth::GfnAuthManager& gfnAm, bool forceInteractive = f
         previousProvider != gfnAm.profile().providerName ||
         previousBaseUrl != gfnAm.profile().streamingBaseUrl) {
         fs::removeFile(gfnLibraryCachePath());
+        gfn::clearPersistedGfnSession(gfnActiveSessionPath());
         std::lock_guard<std::mutex> lock(s_libraryMutex);
         s_gfnCatalog.reset();
     }
@@ -1017,6 +1047,7 @@ void signOutGfn(auth::GfnAuthManager& gfnAm) {
     updateAccountStatus([](AccountStatusSnapshot& s) { s.gfnConnecting = false; });
     gfnAm.signOut();
     fs::removeFile(gfnLibraryCachePath());
+    gfn::clearPersistedGfnSession(gfnActiveSessionPath());
     clearDirectStoreData("EPIC");
     clearDirectStoreData("GOG");
     fs::removeFile(gfnSyncedOwnedPath());
@@ -1318,18 +1349,6 @@ std::string friendlyDeviceList(const std::vector<std::string>& kinds) {
     return out;
 }
 
-const char* dnsLookupMessage() {
-    if (platform::isPS5()) return ui::tr(ui::Str::DnsBlockedNanoDns);
-    if (platform::isPS4()) return ui::tr(ui::Str::DnsLookupFailedPs4);
-    return ui::tr(ui::Str::DnsLookupFailedGeneric);
-}
-
-bool isDnsOrSinkholeError(const std::string& err) {
-    return err.find("DNS lookup failed") != std::string::npos ||
-           err.find("0x8041013d") != std::string::npos ||
-           err.find("0x804101e1") != std::string::npos;
-}
-
 void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     if (!platform::dataDirWritable()) {
         std::string pathAndErr = platform::dataDir() + " (errno " + std::to_string(platform::dataDirErrno()) + ")";
@@ -1408,8 +1427,8 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
                    net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
             g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
-        } else if (isDnsOrSinkholeError(err)) {
-            g_ui->showError(dnsLookupMessage());
+        } else if (isNoInternetError(err) || isDnsOrSinkholeError(err)) {
+            g_ui->showError(networkLookupMessage(err));
         } else if (err.find("2148916227") != std::string::npos ||
                    err.find("suspended or banned") != std::string::npos) {
             g_ui->showError(ui::tr(ui::Str::XboxAccountBanned),
@@ -1732,8 +1751,8 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
             g_ui->setLoading(false, 0, 0);
             return;
         }
-        if (isDnsOrSinkholeError(err)) {
-            g_ui->showError(dnsLookupMessage());
+        if (isNoInternetError(err) || isDnsOrSinkholeError(err)) {
+            g_ui->showError(networkLookupMessage(err));
         } else {
             g_ui->showError(ui::trf(ui::Str::LibraryFailed, err));
         }
@@ -2044,6 +2063,98 @@ void worker() {
                 }
                 if (hasGfn && !g_quit && !g_cancel) {
                     loadGfnCatalog(gfnAm, false, true, false);
+                    if (!g_quit && !g_cancel && g_autoplay.title.empty() && gfnAm.signedIn()) {
+                        const std::string sessionPath = gfnActiveSessionPath();
+                        gfn::PersistedGfnSession saved;
+                        if (gfn::loadPersistedGfnSession(sessionPath, saved)) {
+                            const auto& prof = gfnAm.profile();
+                            const bool userMismatch = !saved.userId.empty() && !prof.userId.empty() &&
+                                                      saved.userId != prof.userId;
+                            const bool providerMismatch = !saved.providerName.empty() && !prof.providerName.empty() &&
+                                                          saved.providerName != prof.providerName;
+                            const bool expired = gfn::isPersistedGfnSessionExpired(saved, gfn::gfnCurrentEpochMs());
+                            if (userMismatch || providerMismatch || expired) {
+                                gfn::clearPersistedGfnSession(sessionPath);
+                            } else if (!g_playPending.load() && g_command.load() == kNone) {
+                                std::string gfnRegion;
+                                {
+                                    std::lock_guard<std::mutex> lock(g_settingsMutex);
+                                    gfnRegion = g_settings.gfnRegion;
+                                }
+                                gfn::GfnSessionClient probe(prof, gfnAm.endpoints(), gfnRegion);
+                                probe.attachSession(saved.sessionId, saved.controlBase, saved.regionalBase);
+                                std::string probeErr;
+                                bool polled = probe.pollSessionStatus(probeErr);
+                                if (!polled && probe.lastStatus() == 401 && !g_quit && !g_cancel) {
+                                    std::string refreshErr;
+                                    if (gfnAm.ensureFresh(refreshErr, true)) {
+                                        probe.updateCredentials(gfnAm.profile());
+                                        probeErr.clear();
+                                        polled = probe.pollSessionStatus(probeErr);
+                                    }
+                                }
+                                const bool alive = polled && !probe.isFailed();
+                                const int st = probe.lastStatus();
+                                const bool srvFailed = probe.isFailed();
+                                const int qPos = probe.queuePosition();
+                                const bool isReady = probe.isReady();
+                                const std::string newCtrl = probe.activeControlBase();
+                                probe.detachSession();
+
+                                if (!alive) {
+                                    if (srvFailed || st == 404 || st == 410) {
+                                        gfn::clearPersistedGfnSession(sessionPath);
+                                    }
+                                    XC_LOGI("gfn: persisted session not resumed (app=%s status=%d failed=%d err=%s)",
+                                            saved.appId.c_str(), st, srvFailed ? 1 : 0, probeErr.c_str());
+                                } else {
+                                    if (!newCtrl.empty() && newCtrl != saved.controlBase) {
+                                        saved.controlBase = newCtrl;
+                                        saved.savedAtEpochMs = gfn::gfnCurrentEpochMs();
+                                        gfn::savePersistedGfnSession(sessionPath, saved);
+                                    }
+                                    ui::GameTile tile;
+                                    {
+                                        std::shared_ptr<gfn::GfnCatalog> catalog;
+                                        {
+                                            std::lock_guard<std::mutex> lock(s_libraryMutex);
+                                            catalog = s_gfnCatalog;
+                                        }
+                                        if (catalog) {
+                                            CatalogComposer composer(nullptr, catalog.get(), false, true);
+                                            tile = composer.gfnAutoplayTile(saved.appId);
+                                            if (tile.titleId.empty() && !saved.productId.empty()) {
+                                                tile = composer.tile(saved.productId, saved.appId);
+                                            }
+                                        }
+                                    }
+                                    if (!tile.playable || tile.titleId.empty()) {
+                                        tile.provider = provider::ProviderKind::GeForceNow;
+                                        tile.titleId = saved.appId;
+                                        tile.productId = saved.productId;
+                                        tile.name = saved.gameName.empty() ? saved.appId : saved.gameName;
+                                        tile.tileUrl = saved.tileUrl;
+                                        tile.playable = true;
+                                    }
+                                    bool queuedResume = false;
+                                    {
+                                        std::lock_guard<std::mutex> lock(g_argMutex);
+                                        if (!g_quit && !g_cancel && !g_playPending.load() && g_command.load() == kNone) {
+                                            g_playTile = tile;
+                                            g_playPending = true;
+                                            g_command = kPlay;
+                                            queuedResume = true;
+                                        }
+                                    }
+                                    if (queuedResume) {
+                                        g_ui->showLaunching(tile, ui::tr(ui::Str::GfnResumingSession));
+                                        XC_LOGI("gfn: auto-resuming persisted session for %s (queuePos=%d ready=%d)",
+                                                saved.appId.c_str(), qPos, isReady ? 1 : 0);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 break;
             }
@@ -2633,8 +2744,9 @@ void worker() {
                     else if (gfnAm.signedIn()) updateGfnStatusFromAuth(gfnAm, true, false);
                     publishCurrentCatalog();
                     if (failed) {
-                        std::string gfnMsg = ui::formatGfnServicePlayError(result);
-                        if (!gfnMsg.empty()) {
+                        if (isNoInternetError(result) || isDnsOrSinkholeError(result)) {
+                            g_ui->showPlayError(networkLookupMessage(result), tile);
+                        } else if (std::string gfnMsg = ui::formatGfnServicePlayError(result); !gfnMsg.empty()) {
                             g_ui->showPlayError(gfnMsg, tile);
                         } else {
                             g_ui->showPlayError(result.rfind("ERROR: ", 0) == 0 ? result.substr(7) : result, tile);
@@ -2803,8 +2915,8 @@ void worker() {
                     } else if (net::lastTlsProblem() == net::TlsProblem::Untrusted ||
                                net::lastTlsProblem() == net::TlsProblem::NameMismatch) {
                         g_ui->showError(ui::tr(ui::Str::ConnectionIntercepted));
-                    } else if (isDnsOrSinkholeError(result)) {
-                        g_ui->showError(dnsLookupMessage());
+                    } else if (isNoInternetError(result) || isDnsOrSinkholeError(result)) {
+                        g_ui->showError(networkLookupMessage(result));
                     } else if (std::string serviceMsg = ui::formatXboxServicePlayError(result); !serviceMsg.empty()) {
                         g_ui->showPlayError(serviceMsg, tile);
                     } else {

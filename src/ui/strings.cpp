@@ -211,6 +211,10 @@ std::string formatGfnServicePlayError(const std::string& rawError) {
         rawError.find("8A91000D") != std::string::npos) {
         return tr(Str::GfnLimitedModeDenied);
     }
+    if (rawError.find("SESSION_LIMIT_EXCEEDED_STATUS") != std::string::npos ||
+        rawError.find("4AF1201A") != std::string::npos) {
+        return tr(Str::GfnSessionLimitExceeded);
+    }
     return {};
 }
 

@@ -797,7 +797,7 @@ constexpr Column kGerman = {
     "Katalog", // GfnStoreToggleCatalog
     "Game Pass • Eigene Spiele • Remote Play", // OnboardingXboxSubtitle
     "Eigene Spiele von Steam, Epic Games, Ubisoft, Xbox, EA, GOG, Battle.net & Gaijin", // OnboardingGfnSubtitle
-    "DNS-Auflösung für Microsoft-Server fehlgeschlagen. Prüfe deine Internetverbindung und DNS-Einstellungen und versuche es erneut.", // DnsLookupFailedGeneric
+    "Verbindung zu den Servern fehlgeschlagen. Prüfe deine Internetverbindung und versuche es erneut.", // DnsLookupFailedGeneric
     "Video-Renderer", // SwitchRenderer
     "Framebuffer + NEON (Emulator)", // SwitchRendererFramebuffer
     "deko3d (Hardware)", // SwitchRendererDeko3d
@@ -841,4 +841,7 @@ constexpr Column kGerman = {
     "Zeigen", // StreamKbShow
     "Eingabevorschau", // StreamKbTypeHint
     "%s: Maus  •  %s: Tastatur", // StreamMenuGfnShortcuts
+    "Keine Internetverbindung. Prüfe dein WLAN oder Netzwerk und versuche es erneut.", // NoInternetConnection
+    "GeForce NOW-Sitzung wird fortgesetzt...", // GfnResumingSession
+    "GeForce NOW meldet, dass noch eine vorherige Sitzung aktiv ist oder das Sitzungslimit erreicht wurde (4AF1201A). Warte ein paar Minuten oder beende die Sitzung auf einem anderen Gerät und versuche es erneut.", // GfnSessionLimitExceeded
 };

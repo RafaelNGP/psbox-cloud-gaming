@@ -1414,10 +1414,115 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
         setLoftGfnAccount(profile.userId, profile.accessToken);
         return true;
     };
-    bool started = gfnSession.startSession(game.titleId, err, game.name);
-    if (!started && gfnSession.lastStatus() == 401 && !g_cancel) {
-        XC_LOGW("gfn: session start 401, refreshing token once");
-        if (renew(true)) started = gfnSession.startSession(game.titleId, err, game.name);
+    bool started = false;
+    bool resumed = false;
+    bool skipFirstPoll = false;
+    const std::string sessionPath = gfnActiveSessionPath();
+    gfn::PersistedGfnSession savedSession;
+    bool hasSaved = gfn::loadPersistedGfnSession(sessionPath, savedSession);
+    if (hasSaved) {
+        const auto& prof = gfnAm.profile();
+        const bool userMismatch = !savedSession.userId.empty() && !prof.userId.empty() &&
+                                  savedSession.userId != prof.userId;
+        const bool providerMismatch = !savedSession.providerName.empty() && !prof.providerName.empty() &&
+                                      savedSession.providerName != prof.providerName;
+        const bool expired = gfn::isPersistedGfnSessionExpired(savedSession, gfn::gfnCurrentEpochMs());
+        if (userMismatch || providerMismatch || expired) {
+            gfn::clearPersistedGfnSession(sessionPath);
+            hasSaved = false;
+        }
+    }
+
+    auto persistSession = [&] {
+        const std::string sid = gfnSession.activeSessionId();
+        if (sid.empty()) return;
+        gfn::PersistedGfnSession cur;
+        cur.sessionId = sid;
+        cur.appId = game.titleId;
+        cur.productId = game.productId;
+        cur.gameName = game.name;
+        cur.tileUrl = game.tileUrl;
+        cur.userId = gfnAm.profile().userId;
+        cur.providerName = gfnAm.profile().providerName;
+        cur.controlBase = gfnSession.activeControlBase();
+        cur.regionalBase = gfnSession.activeRegionalBase();
+        cur.savedAtEpochMs = gfn::gfnCurrentEpochMs();
+        gfn::savePersistedGfnSession(sessionPath, cur);
+    };
+
+    if (hasSaved && savedSession.appId == game.titleId) {
+        g_ui->setLaunchStatus(ui::tr(ui::Str::GfnResumingSession));
+        gfnSession.attachSession(savedSession.sessionId, savedSession.controlBase, savedSession.regionalBase);
+        std::string resumeErr;
+        bool polled = gfnSession.pollSessionStatus(resumeErr);
+        if (!polled && gfnSession.lastStatus() == 401 && !g_cancel && !g_quit && renew(true)) {
+            resumeErr.clear();
+            polled = gfnSession.pollSessionStatus(resumeErr);
+        }
+        if (polled && !gfnSession.isFailed()) {
+            const int prevStatus = gfnSession.sessionStatus();
+            if (gfnSession.requiresResumeClaim()) {
+                std::string claimErr;
+                bool claimed = gfnSession.claimResumeSession(game.titleId, claimErr, game.name);
+                if (!claimed && gfnSession.lastStatus() == 401 && !g_cancel && !g_quit && renew(true)) {
+                    claimErr.clear();
+                    claimed = gfnSession.claimResumeSession(game.titleId, claimErr, game.name);
+                }
+                if (claimed) {
+                    started = true;
+                    resumed = true;
+                    skipFirstPoll = false;
+                    persistSession();
+                    XC_LOGI("gfn: claimed resumed session for %s (prevStatus=%d)",
+                            game.titleId.c_str(), prevStatus);
+                } else {
+                    XC_LOGW("gfn: resume claim failed for %s (%s); starting fresh",
+                            game.titleId.c_str(), claimErr.c_str());
+                    gfnSession.detachSession();
+                    gfn::clearPersistedGfnSession(sessionPath);
+                    hasSaved = false;
+                }
+            } else {
+                started = true;
+                resumed = true;
+                skipFirstPoll = true;
+                persistSession();
+                XC_LOGI("gfn: resumed persisted session for %s (status=%d ready=%d queuePos=%d)",
+                        game.titleId.c_str(), prevStatus, gfnSession.isReady() ? 1 : 0, gfnSession.queuePosition());
+            }
+        } else {
+            XC_LOGI("gfn: persisted session for %s is no longer active (%s); starting fresh",
+                    game.titleId.c_str(), resumeErr.c_str());
+            gfnSession.detachSession();
+            gfn::clearPersistedGfnSession(sessionPath);
+            hasSaved = false;
+        }
+    }
+
+    if (!started) {
+        started = gfnSession.startSession(game.titleId, err, game.name);
+        if (!started && gfnSession.lastStatus() == 401 && !g_cancel && !g_quit) {
+            XC_LOGW("gfn: session start 401, refreshing token once");
+            if (renew(true)) started = gfnSession.startSession(game.titleId, err, game.name);
+        }
+        if (!started && !g_cancel && !g_quit && hasSaved && gfn::isGfnSessionLimitExceededError(err)) {
+            XC_LOGW("gfn: session limit exceeded with persisted orphan session (app=%s); terminating orphan and retrying",
+                    savedSession.appId.c_str());
+            std::string termErr;
+            gfnSession.terminateRemoteSession(savedSession.sessionId, savedSession.controlBase,
+                                              savedSession.regionalBase, termErr);
+            gfn::clearPersistedGfnSession(sessionPath);
+            hasSaved = false;
+            const uint64_t retryAt = platform::nowMs() + 1500u;
+            while (!g_cancel && !g_quit && platform::nowMs() < retryAt) platform::sleepMs(100);
+            if (!g_cancel && !g_quit) {
+                err.clear();
+                started = gfnSession.startSession(game.titleId, err, game.name);
+            }
+        }
+        if (started) {
+            persistSession();
+        }
     }
     if (!started) {
         failed = true;
@@ -1432,6 +1537,9 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
     };
 
     bool wasQueued = false;
+    (void)resumed;
+    bool ranStreamCore = false;
+    std::string lastSavedControl = gfnSession.activeControlBase();
     int lastNotifiedPos = -1;
     int pollErrors = 0;
     uint64_t nextRefreshCheck = platform::nowMs() + 60000;
@@ -1443,21 +1551,31 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
             renew(false);
             nextRefreshCheck = platform::nowMs() + 60000;
         }
-        bool polled = gfnSession.pollSessionStatus(err);
-        if (!polled && gfnSession.lastStatus() == 401 && !pollErrors && !g_cancel && !g_quit && renew(true))
-            polled = gfnSession.pollSessionStatus(err);
-        if (!polled) {
-            if (++pollErrors < 3) {
-                XC_LOGW("gfn: poll error (%s), retrying", err.c_str());
-                const uint64_t retryAt = platform::nowMs() + 2000u;
-                while (!g_cancel && !g_quit && platform::nowMs() < retryAt) platform::sleepMs(100);
-                continue;
+        if (!skipFirstPoll) {
+            bool polled = gfnSession.pollSessionStatus(err);
+            if (!polled && gfnSession.lastStatus() == 401 && !pollErrors && !g_cancel && !g_quit && renew(true))
+                polled = gfnSession.pollSessionStatus(err);
+            if (!polled) {
+                if (++pollErrors < 3) {
+                    XC_LOGW("gfn: poll error (%s), retrying", err.c_str());
+                    const uint64_t retryAt = platform::nowMs() + 2000u;
+                    while (!g_cancel && !g_quit && platform::nowMs() < retryAt) platform::sleepMs(100);
+                    continue;
+                }
+                failed = true;
+                result = formatGfnError(err);
+                break;
             }
-            failed = true;
-            result = formatGfnError(err);
-            break;
+            pollErrors = 0;
+            if (!gfnSession.isFailed()) {
+                const std::string curControl = gfnSession.activeControlBase();
+                if (curControl != lastSavedControl) {
+                    lastSavedControl = curControl;
+                    persistSession();
+                }
+            }
         }
-        pollErrors = 0;
+        skipFirstPoll = false;
         if (gfnSession.isFailed()) {
             failed = true;
             result = formatGfnError(gfnSession.errorMessage());
@@ -1476,6 +1594,7 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
             const int limitSec = game.sessionLimitSeconds > 0 ? game.sessionLimitSeconds : gfnAm.profile().maxSessionSeconds;
             const std::string reg = gfnRegion.empty() ? gfnAm.profile().vpcId : gfnRegion;
             const std::string acctKey = gfnAm.profile().userId.empty() ? std::string("gfn") : gfnAm.profile().userId;
+            ranStreamCore = true;
             result = playStreamCore(gfnSession, nullptr, {}, dummyRestart, acctKey,
                                     limitSec, true, reg, tierLabel);
             failed = result.rfind("ERROR", 0) == 0;
@@ -1508,7 +1627,15 @@ std::string playGfn(auth::GfnAuthManager& gfnAm, const ui::GameTile& game, bool&
         result = "cancelled";
         failed = false;
     }
-    gfnSession.stopSession();
+    const bool appExiting = g_quit.load();
+    const bool keepForRetry = ranStreamCore && failed && !gfnSession.isFailed() && !g_gameClosedOnServer;
+    if (appExiting || keepForRetry) {
+        persistSession();
+        gfnSession.detachSession();
+    } else {
+        gfn::clearPersistedGfnSession(sessionPath);
+        gfnSession.stopSession();
+    }
     return result;
 }
 

@@ -30,6 +30,29 @@ std::string patchGfnVideoAnswerSdp(const std::string& answerSdp, uint32_t maxBit
 std::string gfnLanguageCodeForUi(const std::string& uiLang);
 std::string gfnKeyboardLayoutForUi(const std::string& uiLang);
 
+inline constexpr uint64_t kPersistedGfnSessionMaxAgeMs = 12ULL * 3600ULL * 1000ULL;
+
+struct PersistedGfnSession {
+    std::string sessionId;
+    std::string appId;
+    std::string productId;
+    std::string gameName;
+    std::string tileUrl;
+    std::string userId;
+    std::string providerName;
+    std::string controlBase;
+    std::string regionalBase;
+    uint64_t savedAtEpochMs = 0;
+};
+
+uint64_t gfnCurrentEpochMs();
+bool isPersistedGfnSessionExpired(const PersistedGfnSession& s, uint64_t nowEpochMs,
+                                  uint64_t maxAgeMs = kPersistedGfnSessionMaxAgeMs);
+bool savePersistedGfnSession(const std::string& path, const PersistedGfnSession& s);
+bool loadPersistedGfnSession(const std::string& path, PersistedGfnSession& out);
+void clearPersistedGfnSession(const std::string& path);
+bool isGfnSessionLimitExceededError(const std::string& rawError);
+
 struct GfnSessionConfig {
     std::string accessToken;
     std::string authScheme = "GFNJWT";
@@ -64,6 +87,16 @@ public:
     // CloudMatch /v2/session lifecycle
     bool startSession(const std::string& appId, std::string& err, const std::string& title = {});
     bool pollSessionStatus(std::string& err);
+    bool claimResumeSession(const std::string& appId, std::string& err, const std::string& title = {});
+    void attachSession(const std::string& sessionId, const std::string& controlBase,
+                       const std::string& regionalBase);
+    void detachSession();
+    bool terminateRemoteSession(const std::string& sessionId, const std::string& controlBase,
+                                const std::string& regionalBase, std::string& err);
+    std::string activeControlBase() const;
+    std::string activeRegionalBase() const;
+    int sessionStatus() const { return sessionStatus_; }
+    bool requiresResumeClaim() const { return sessionStatus_ >= 2 && sessionStatus_ <= 5; }
 
     void updateCredentials(const auth::GfnProfile& profile);
     void setResolution(int width, int height, int fps);
@@ -115,6 +148,7 @@ private:
     std::string controlBase_;
     std::string regionalBase_;
     int lastStatus_ = 0;
+    int sessionStatus_ = -1;
     int queuePosition_ = -1;
     int initialQueuePosition_ = -1;
     int lowestQueuePosition_ = -1;

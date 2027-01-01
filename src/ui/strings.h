@@ -850,6 +850,9 @@ enum class Str {
     StreamKbShow,
     StreamKbTypeHint,
     StreamMenuGfnShortcuts,
+    NoInternetConnection,
+    GfnResumingSession,
+    GfnSessionLimitExceeded,
     Count
 };
 
