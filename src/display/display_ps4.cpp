@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "display/display.h"
 #include "display/overlay_pool.h"
+#include "display/ps4_video_filter.h"
 #include "platform/ps4/video_color_ps4.h"
 extern "C" {
 #include "platform/ps4/xcloud4/gpu_convert.h"
@@ -75,6 +76,7 @@ std::atomic<uint64_t> g_shownAtUs{0};
 std::atomic<int> g_safeL{0}, g_safeT{0}, g_safeR{0}, g_safeB{0};
 std::recursive_mutex g_frameMutex;
 std::atomic<int> g_sharpness{0};
+std::atomic<int> g_deband{0};
 X4GpuConvert* g_gpuConvert = nullptr;
 bool g_gpuConvertEnabled = false;
 bool g_gpuConvertTried = false;
@@ -224,91 +226,15 @@ private:
 
 static std::unique_ptr<RowPool> g_rowPool;
 
-// The YUV -> RGB factors of one colour matrix and range, in 1/256 units, ready for
-// colorRgbEight's pairwise multiply-adds. Which set applies comes from the stream's SPS
-// (hw_decoder_ps4.cpp, with XCloud4's colour policy); BT.709 limited range until then.
-struct ColorK {
-    __m128i y_bias, k_y_r, k_y_b, k_y_gu, k_gv_0;
-};
-// Y factor, V->R, U->G, V->G, U->B, black level.
-struct ColorFactors {
-    int y, rv, gu, gv, bu, bias;
-};
-constexpr ColorFactors kColorSets[4] = {
-    {298, 459, -55, -137, 541, 16},  // BT.709 limited range (xCloud's)
-    {298, 409, -100, -208, 516, 16}, // BT.601 limited range
-    {256, 403, -48, -120, 475, 0},   // BT.709 full range
-    {256, 359, -88, -183, 454, 0},   // BT.601 full range
-};
+// The YUV -> RGB factors and SSE2 bilinear/CAS-lite filters live in
+// display/ps4_video_filter.h (shared with host unit tests).
+using ps4::ColorK;
+using ps4::makeColorK;
+using ps4::colorRgbEight;
+using ps4::sharpenLumaEight;
+using ps4::scale32BilinearPixels;
+
 std::atomic<int> g_colorSet{0};
-
-inline ColorK makeColorK(int set) {
-    const ColorFactors& f = kColorSets[(set >= 0 && set < 4) ? set : 0];
-    ColorK k;
-    k.y_bias = _mm_set1_epi16(static_cast<short>(f.bias));
-    k.k_y_r = _mm_set1_epi32((f.rv << 16) | (f.y & 0xFFFF));
-    k.k_y_b = _mm_set1_epi32((f.bu << 16) | (f.y & 0xFFFF));
-    k.k_y_gu = _mm_set1_epi32(((f.gu & 0xFFFF) << 16) | (f.y & 0xFFFF));
-    k.k_gv_0 = _mm_set1_epi32(f.gv & 0xFFFF);
-    return k;
-}
-
-// 8-pixel 16-bit SSE2 YUV -> A8B8G8R8 converter (approach from XCloud4,
-// github.com/asp11edgr/XCloud4, GPL-3.0). BT.709 limited range: R = 1.164 Y + 1.793 V,
-// G = 1.164 Y - 0.213 U - 0.533 V, B = 1.164 Y + 2.112 U.
-static inline void colorRgbEight(const ColorK& k, __m128i y16, __m128i u16, __m128i v16,
-                                 __m128i& p_lo, __m128i& p_hi) {
-    const __m128i y_bias = k.y_bias;
-    const __m128i uv_bias = _mm_set1_epi16(128);
-    const __m128i zero16 = _mm_setzero_si128();
-    const __m128i round = _mm_set1_epi32(128);
-    const __m128i k_y_r = k.k_y_r;
-    const __m128i k_y_b = k.k_y_b;
-    const __m128i k_y_gu = k.k_y_gu;
-    const __m128i k_gv_0 = k.k_gv_0;
-    const __m128i alpha  = _mm_set1_epi16(static_cast<short>(0xFF00));
-
-    __m128i c = _mm_max_epi16(_mm_sub_epi16(y16, y_bias), zero16);
-    __m128i d = _mm_sub_epi16(u16, uv_bias);
-    __m128i e = _mm_sub_epi16(v16, uv_bias);
-
-    __m128i ce_lo = _mm_unpacklo_epi16(c, e);
-    __m128i ce_hi = _mm_unpackhi_epi16(c, e);
-    __m128i cd_lo = _mm_unpacklo_epi16(c, d);
-    __m128i cd_hi = _mm_unpackhi_epi16(c, d);
-    __m128i e0_lo = _mm_unpacklo_epi16(e, zero16);
-    __m128i e0_hi = _mm_unpackhi_epi16(e, zero16);
-
-    __m128i r_lo = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(ce_lo, k_y_r), round), 8);
-    __m128i r_hi = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(ce_hi, k_y_r), round), 8);
-
-    __m128i g_lo = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(_mm_madd_epi16(cd_lo, k_y_gu), _mm_madd_epi16(e0_lo, k_gv_0)), round), 8);
-    __m128i g_hi = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(_mm_madd_epi16(cd_hi, k_y_gu), _mm_madd_epi16(e0_hi, k_gv_0)), round), 8);
-
-    __m128i b_lo = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(cd_lo, k_y_b), round), 8);
-    __m128i b_hi = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(cd_hi, k_y_b), round), 8);
-
-    __m128i r16 = _mm_packs_epi32(r_lo, r_hi);
-    __m128i g16 = _mm_packs_epi32(g_lo, g_hi);
-    __m128i b16 = _mm_packs_epi32(b_lo, b_hi);
-
-    __m128i r8 = _mm_packus_epi16(r16, r16);
-    __m128i g8 = _mm_packus_epi16(g16, g16);
-    __m128i b8 = _mm_packus_epi16(b16, b16);
-
-    __m128i rg = _mm_unpacklo_epi8(r8, g8);
-    __m128i ba = _mm_or_si128(_mm_unpacklo_epi8(b8, zero16), alpha);
-    p_lo = _mm_unpacklo_epi16(rg, ba);
-    p_hi = _mm_unpackhi_epi16(rg, ba);
-}
-
-static inline void unpackNv12UvEight(const uint8_t* uvPtr, __m128i& u16, __m128i& v16) {
-    const __m128i mask_low = _mm_set1_epi16(0x00FF);
-    __m128i uv_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(uvPtr));
-    __m128i uv_dup = _mm_unpacklo_epi16(uv_bytes, uv_bytes);
-    u16 = _mm_and_si128(uv_dup, mask_low);
-    v16 = _mm_srli_epi16(uv_dup, 8);
-}
 
 static inline void unpackYuv420UvEight(const uint8_t* uPtr, const uint8_t* vPtr, __m128i& u16, __m128i& v16) {
     const __m128i zero = _mm_setzero_si128();
@@ -323,74 +249,12 @@ static inline void unpackYuv420UvEight(const uint8_t* uPtr, const uint8_t* vPtr,
     v16 = _mm_unpacklo_epi8(v_dup, zero);
 }
 
-// 1280 -> 1920 register shuffle for 8 source pixels -> 12 destination pixels
-static inline void shuffleScale32(__m128i p_lo, __m128i p_hi,
-                                  __m128i& out0, __m128i& out1, __m128i& out2) {
-    out0 = _mm_shuffle_epi32(p_lo, _MM_SHUFFLE(2, 1, 0, 0));
-    __m128i p23 = _mm_srli_si128(p_lo, 8);
-    __m128i p44 = _mm_shuffle_epi32(p_hi, _MM_SHUFFLE(0, 0, 0, 0));
-    out1 = _mm_unpacklo_epi64(p23, p44);
-    out2 = _mm_shuffle_epi32(p_hi, _MM_SHUFFLE(3, 2, 2, 1));
-}
-
-static inline void colorRowNv12Scale1to1Sse2(const ColorK& k, const uint8_t* yRow, const uint8_t* uvRow, uint32_t* dstRow) {
-    const __m128i zero = _mm_setzero_si128();
+static inline void colorRowYuv420Scale1to1Sse2(const ColorK& k,
+                                               const uint8_t* yPrev, const uint8_t* yRow, const uint8_t* yNext,
+                                               const uint8_t* uRow, const uint8_t* vRow,
+                                               int sharp, uint32_t* dstRow) {
     for (int x = 0; x < 1920; x += 8) {
-        __m128i y_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yRow + x));
-        __m128i y16 = _mm_unpacklo_epi8(y_bytes, zero);
-        __m128i u16, v16, p_lo, p_hi;
-        unpackNv12UvEight(uvRow + x, u16, v16);
-        colorRgbEight(k, y16, u16, v16, p_lo, p_hi);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + x), p_lo);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + x + 4), p_hi);
-    }
-}
-
-static inline void colorRowNv12Scale32SingleSse2(const ColorK& k, const uint8_t* yRow, const uint8_t* uvRow, uint32_t* dstRow) {
-    const __m128i zero = _mm_setzero_si128();
-    int dx = 0;
-    for (int sx = 0; sx < 1280; sx += 8, dx += 12) {
-        __m128i y_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yRow + sx));
-        __m128i y16 = _mm_unpacklo_epi8(y_bytes, zero);
-        __m128i u16, v16, p_lo, p_hi, out0, out1, out2;
-        unpackNv12UvEight(uvRow + sx, u16, v16);
-        colorRgbEight(k, y16, u16, v16, p_lo, p_hi);
-        shuffleScale32(p_lo, p_hi, out0, out1, out2);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + dx), out0);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + dx + 4), out1);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + dx + 8), out2);
-    }
-}
-
-// Two destination rows from one source row (720p -> 1080p: rows 3m and 3m+1 both sample
-// source row 2m): converted once, stored twice. It used to convert the row twice, 1080
-// row conversions per frame instead of 720.
-static inline void colorRowNv12Scale32DualSse2(const ColorK& k, const uint8_t* yRow, const uint8_t* uvRow,
-                                               uint32_t* dstRow0, uint32_t* dstRow1) {
-    const __m128i zero = _mm_setzero_si128();
-    int dx = 0;
-    for (int sx = 0; sx < 1280; sx += 8, dx += 12) {
-        __m128i y_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yRow + sx));
-        __m128i y16 = _mm_unpacklo_epi8(y_bytes, zero);
-        __m128i u16, v16, p_lo, p_hi, out0, out1, out2;
-        unpackNv12UvEight(uvRow + sx, u16, v16);
-        colorRgbEight(k, y16, u16, v16, p_lo, p_hi);
-        shuffleScale32(p_lo, p_hi, out0, out1, out2);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx), out0);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx + 4), out1);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx + 8), out2);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx), out0);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx + 4), out1);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx + 8), out2);
-    }
-}
-
-static inline void colorRowYuv420Scale1to1Sse2(const ColorK& k, const uint8_t* yRow, const uint8_t* uRow, const uint8_t* vRow,
-                                               uint32_t* dstRow) {
-    const __m128i zero = _mm_setzero_si128();
-    for (int x = 0; x < 1920; x += 8) {
-        __m128i y_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yRow + x));
-        __m128i y16 = _mm_unpacklo_epi8(y_bytes, zero);
+        __m128i y16 = sharpenLumaEight(yPrev, yRow, yNext, x, 1920, sharp);
         __m128i u16, v16, p_lo, p_hi;
         unpackYuv420UvEight(uRow + (x >> 1), vRow + (x >> 1), u16, v16);
         colorRgbEight(k, y16, u16, v16, p_lo, p_hi);
@@ -399,40 +263,53 @@ static inline void colorRowYuv420Scale1to1Sse2(const ColorK& k, const uint8_t* y
     }
 }
 
-static inline void colorRowYuv420Scale32SingleSse2(const ColorK& k, const uint8_t* yRow, const uint8_t* uRow, const uint8_t* vRow,
-                                                   uint32_t* dstRow) {
-    const __m128i zero = _mm_setzero_si128();
+static inline void colorRowYuv420Scale32SingleSse2(const ColorK& k,
+                                                   const uint8_t* yPrev, const uint8_t* yRow, const uint8_t* yNext,
+                                                   const uint8_t* uRow, const uint8_t* vRow,
+                                                   int sharp, uint32_t* dstRow) {
     int dx = 0;
     for (int sx = 0; sx < 1280; sx += 8, dx += 12) {
-        __m128i y_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yRow + sx));
-        __m128i y16 = _mm_unpacklo_epi8(y_bytes, zero);
+        __m128i y16 = sharpenLumaEight(yPrev, yRow, yNext, sx, 1280, sharp);
         __m128i u16, v16, p_lo, p_hi, out0, out1, out2;
         unpackYuv420UvEight(uRow + (sx >> 1), vRow + (sx >> 1), u16, v16);
         colorRgbEight(k, y16, u16, v16, p_lo, p_hi);
-        shuffleScale32(p_lo, p_hi, out0, out1, out2);
+        scale32BilinearPixels(p_lo, p_hi, out0, out1, out2);
         _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + dx), out0);
         _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + dx + 4), out1);
         _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow + dx + 8), out2);
     }
 }
 
-static inline void colorRowYuv420Scale32DualSse2(const ColorK& k, const uint8_t* yRow, const uint8_t* uRow, const uint8_t* vRow,
-                                                 uint32_t* dstRow0, uint32_t* dstRow1) {
-    const __m128i zero = _mm_setzero_si128();
+static inline void colorRowYuv420Scale32TripleSse2(const ColorK& k,
+                                                   const uint8_t* y0Prev, const uint8_t* y0Row, const uint8_t* y0Next,
+                                                   const uint8_t* u0Row, const uint8_t* v0Row,
+                                                   const uint8_t* y1Prev, const uint8_t* y1Row, const uint8_t* y1Next,
+                                                   const uint8_t* u1Row, const uint8_t* v1Row,
+                                                   int sharp,
+                                                   uint32_t* dstRow0, uint32_t* dstRow1, uint32_t* dstRow2) {
     int dx = 0;
     for (int sx = 0; sx < 1280; sx += 8, dx += 12) {
-        __m128i y_bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yRow + sx));
-        __m128i y16 = _mm_unpacklo_epi8(y_bytes, zero);
-        __m128i u16, v16, p_lo, p_hi, out0, out1, out2;
-        unpackYuv420UvEight(uRow + (sx >> 1), vRow + (sx >> 1), u16, v16);
-        colorRgbEight(k, y16, u16, v16, p_lo, p_hi);
-        shuffleScale32(p_lo, p_hi, out0, out1, out2);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx), out0);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx + 4), out1);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx + 8), out2);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx), out0);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx + 4), out1);
-        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx + 8), out2);
+        __m128i yA16 = sharpenLumaEight(y0Prev, y0Row, y0Next, sx, 1280, sharp);
+        __m128i uA16, vA16, pALo, pAHi, a0, a1, a2;
+        unpackYuv420UvEight(u0Row + (sx >> 1), v0Row + (sx >> 1), uA16, vA16);
+        colorRgbEight(k, yA16, uA16, vA16, pALo, pAHi);
+        scale32BilinearPixels(pALo, pAHi, a0, a1, a2);
+
+        __m128i yB16 = sharpenLumaEight(y1Prev, y1Row, y1Next, sx, 1280, sharp);
+        __m128i uB16, vB16, pBLo, pBHi, b0, b1, b2;
+        unpackYuv420UvEight(u1Row + (sx >> 1), v1Row + (sx >> 1), uB16, vB16);
+        colorRgbEight(k, yB16, uB16, vB16, pBLo, pBHi);
+        scale32BilinearPixels(pBLo, pBHi, b0, b1, b2);
+
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx), a0);
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx + 4), a1);
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow0 + dx + 8), a2);
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx), _mm_avg_epu8(a0, b0));
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx + 4), _mm_avg_epu8(a1, b1));
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow1 + dx + 8), _mm_avg_epu8(a2, b2));
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow2 + dx), b0);
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow2 + dx + 4), b1);
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dstRow2 + dx + 8), b2);
     }
 }
 
@@ -864,16 +741,19 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v,
     std::shared_ptr<const Overlay> activeOverlay = g_overlayPool.snapshot();
 
     const ColorK k = makeColorK(g_colorSet.load(std::memory_order_relaxed));
-    auto renderSlice = [y, u, v, strideY, strideU, strideV, is1080p, is720p, dst, &activeOverlay, &k](int yStart, int yEnd) {
+    const int sharp = g_sharpness.load(std::memory_order_relaxed);
+    auto renderSlice = [y, u, v, strideY, strideU, strideV, is1080p, is720p, dst, &activeOverlay, &k, sharp](int yStart, int yEnd) {
         RowTargets rows;
         rows.dst = dst;
         rows.ov = activeOverlay.get();
         if (is1080p) {
             for (int dy = yStart; dy < yEnd; ++dy) {
+                const uint8_t* yPrev = y + std::max(0, dy - 1) * strideY;
                 const uint8_t* yRow = y + dy * strideY;
+                const uint8_t* yNext = y + std::min(1079, dy + 1) * strideY;
                 const uint8_t* uRow = u + (dy >> 1) * strideU;
                 const uint8_t* vRow = v + (dy >> 1) * strideV;
-                colorRowYuv420Scale1to1Sse2(k, yRow, uRow, vRow, rows.at(dy, 0));
+                colorRowYuv420Scale1to1Sse2(k, yPrev, yRow, yNext, uRow, vRow, sharp, rows.at(dy, 0));
                 rows.commit(dy, 0);
             }
         } else if (is720p) {
@@ -882,14 +762,20 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v,
                 if ((dy % 3) == 0 && dy + 2 < yEnd) {
                     int sy0 = (dy / 3) * 2;
                     int sy1 = sy0 + 1;
-                    colorRowYuv420Scale32DualSse2(k, y + sy0 * strideY,
-                                                  u + (sy0 >> 1) * strideU,
-                                                  v + (sy0 >> 1) * strideV,
-                                                  rows.at(dy, 0),
-                                                  rows.at(dy + 1, 1));
-                    colorRowYuv420Scale32SingleSse2(k, y + sy1 * strideY,
+                    colorRowYuv420Scale32TripleSse2(k,
+                                                    y + std::max(0, sy0 - 1) * strideY,
+                                                    y + sy0 * strideY,
+                                                    y + std::min(719, sy0 + 1) * strideY,
+                                                    u + (sy0 >> 1) * strideU,
+                                                    v + (sy0 >> 1) * strideV,
+                                                    y + std::max(0, sy1 - 1) * strideY,
+                                                    y + sy1 * strideY,
+                                                    y + std::min(719, sy1 + 1) * strideY,
                                                     u + (sy1 >> 1) * strideU,
                                                     v + (sy1 >> 1) * strideV,
+                                                    sharp,
+                                                    rows.at(dy, 0),
+                                                    rows.at(dy + 1, 1),
                                                     rows.at(dy + 2, 2));
                     rows.commit(dy, 0);
                     rows.commit(dy + 1, 1);
@@ -897,9 +783,13 @@ bool drawYuv420(const uint8_t* y, const uint8_t* u, const uint8_t* v,
                     dy += 3;
                 } else {
                     int sy = (dy * 720) / 1080;
-                    colorRowYuv420Scale32SingleSse2(k, y + sy * strideY,
+                    colorRowYuv420Scale32SingleSse2(k,
+                                                    y + std::max(0, sy - 1) * strideY,
+                                                    y + sy * strideY,
+                                                    y + std::min(719, sy + 1) * strideY,
                                                     u + (sy >> 1) * strideU,
                                                     v + (sy >> 1) * strideV,
+                                                    sharp,
                                                     rows.at(dy, 0));
                     rows.commit(dy, 0);
                     ++dy;
@@ -1017,13 +907,16 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
                 gf.color.full_range = (cs & 2) != 0;
                 gf.color.convert_mode = X4_CONVERT_SMOOTH;
                 const int sharp = g_sharpness.load(std::memory_order_relaxed);
+                const int deband = g_deband.load(std::memory_order_relaxed);
                 gf.color.sharpness = static_cast<unsigned char>(sharp > 128 ? X4_SHARPNESS_MED : sharp > 0 ? X4_SHARPNESS_LOW : X4_SHARPNESS_OFF);
                 gf.source = y;
                 gf.source_bytes = gf.layout.total_nv12_bytes;
                 gf.destination = dst;
                 gf.destination_bytes = kFramePitch * kHeight;
                 gf.destination_pitch = static_cast<unsigned>(kWidth);
-                gf.quality_word = 0;
+                gf.quality_word = X4_GPU_QUALITY_DITHER |
+                                  (sharp > 0 ? X4_GPU_QUALITY_CAS : 0u) |
+                                  (static_cast<uint32_t>(std::clamp(deband, 0, 3)) << X4_GPU_QUALITY_DEBAND_SHIFT);
 
                 const uint64_t nowUs = sceKernelGetProcessTime();
                 int startRc = 0;
@@ -1066,40 +959,35 @@ bool drawNv12(const uint8_t* y, const uint8_t* uv, int strideY, int strideUV,
     }
 
     const ColorK k = makeColorK(g_colorSet.load(std::memory_order_relaxed));
-    auto renderSlice = [y, uv, strideY, strideUV, is1080p, is720p, dst, &activeOverlay, &k](int yStart, int yEnd) {
+    const int sharp = g_sharpness.load(std::memory_order_relaxed);
+    auto renderSlice = [y, uv, strideY, strideUV, is1080p, is720p, dst, &activeOverlay, &k, sharp](int yStart, int yEnd) {
         RowTargets rows;
         rows.dst = dst;
         rows.ov = activeOverlay.get();
         if (is1080p) {
             for (int dy = yStart; dy < yEnd; ++dy) {
-                const uint8_t* yRow = y + dy * strideY;
-                const uint8_t* uvRow = uv + (dy >> 1) * strideUV;
-                colorRowNv12Scale1to1Sse2(k, yRow, uvRow, rows.at(dy, 0));
+                ps4::convertNv12Row1080<true>(k, y, uv, strideY, strideUV, dy, sharp, rows.at(dy, 0));
                 rows.commit(dy, 0);
             }
         } else if (is720p) {
             int dy = yStart;
             while (dy < yEnd) {
-                // Both dy=3*m and dy=3*m+1 sample sy=2*m: convert once and stream to both rows!
+                // Convert sy0 and sy1 with bilinear H+V chroma + optional CAS-lite luma,
+                // and compute the middle 1080p row (dy+1) in registers via _mm_avg_epu8 (zero WC readback).
                 if ((dy % 3) == 0 && dy + 2 < yEnd) {
                     int sy0 = (dy / 3) * 2;
                     int sy1 = sy0 + 1;
-                    colorRowNv12Scale32DualSse2(k, y + sy0 * strideY,
-                                                uv + (sy0 >> 1) * strideUV,
-                                                rows.at(dy, 0),
-                                                rows.at(dy + 1, 1));
-                    colorRowNv12Scale32SingleSse2(k, y + sy1 * strideY,
-                                                  uv + (sy1 >> 1) * strideUV,
-                                                  rows.at(dy + 2, 2));
+                    ps4::convertNv12TripleRow720to1080<true>(k, y, uv, strideY, strideUV, sy0, sy1, sharp,
+                                                             rows.at(dy, 0),
+                                                             rows.at(dy + 1, 1),
+                                                             rows.at(dy + 2, 2));
                     rows.commit(dy, 0);
                     rows.commit(dy + 1, 1);
                     rows.commit(dy + 2, 2);
                     dy += 3;
                 } else {
                     int sy = (dy * 720) / 1080;
-                    colorRowNv12Scale32SingleSse2(k, y + sy * strideY,
-                                                  uv + (sy >> 1) * strideUV,
-                                                  rows.at(dy, 0));
+                    ps4::convertNv12SingleRow720to1080<true>(k, y, uv, strideY, strideUV, sy, sharp, rows.at(dy, 0));
                     rows.commit(dy, 0);
                     ++dy;
                 }
@@ -1167,7 +1055,7 @@ void setVideoColor(bool bt601, bool fullRange) {
     g_colorSet.store((bt601 ? 1 : 0) + (fullRange ? 2 : 0), std::memory_order_relaxed);
 }
 }  // namespace ps4
-void setDeband(int) {}
+void setDeband(int level) { g_deband = std::clamp(level, 0, 3); }
 void setUpscaler(int) {}
 void setStreamAspect(int) {}
 void setStreamingMode(bool streaming) {
@@ -1188,9 +1076,10 @@ void setOverlayRefreshAlways(bool) {}
 DisplayCaps caps() {
     DisplayCaps c{};
     c.asyncPresent = true;
-    // XCloud4's measured 1080p60 on a base PS4 (about 58 fps) was at 7-13 Mbps; past that
-    // the hardware decoder falls behind. The user's own cap (Settings) still goes higher.
-    c.defaultMaxBitrate = 13000000;
+    // PS4 libSceVideodec2 (pipelineDepth=2, 6 output slots, 3-stripe SSE2) handles
+    // 20 Mbps H.264 High@L4.2 cleanly, matching LG webOS and raising GeForce NOW's
+    // automatic SDP/NVST ceiling. The user's Settings cap still overrides up to 75 Mbps.
+    c.defaultMaxBitrate = 20000000;
     // XCloud4's limit: past 250 ms of backlog, drop it and wait for an IDR.
     c.maxVideoLagMs = 250;
     return c;

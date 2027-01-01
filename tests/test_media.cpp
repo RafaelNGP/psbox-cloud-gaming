@@ -36,6 +36,7 @@
 #include "media/audio_encoder.h"
 #include "media/audio_in.h"
 #include "media/audio_in_common.h"
+#include "display/ps4_video_filter.h"
 #include "media/audio_out.h"
 #include "media/audio_out_common.h"
 #include "media/audio_queue.h"
@@ -2087,6 +2088,97 @@ static void testLoftAudioToggleAndLoudnessAndSfxResilience() {
     audioStop();
 }
 
+static void testPs4VideoQualityFilters() {
+#if defined(__SSE2__)
+    using namespace xc::display::ps4;
+    auto red = [](uint32_t px) { return static_cast<int>(px & 0xFFu); };
+    auto green = [](uint32_t px) { return static_cast<int>((px >> 8) & 0xFFu); };
+    auto blue = [](uint32_t px) { return static_cast<int>((px >> 16) & 0xFFu); };
+    auto alpha = [](uint32_t px) { return static_cast<int>((px >> 24) & 0xFFu); };
+    const ColorK k = makeColorK(0);  // BT.709 limited
+
+    // 1. Bilinear chroma upsampling (1080p 1:1) smoothly blends across a chroma step
+    //    and handles x==0 and x==1912 boundaries with alpha == 0xFF everywhere.
+    {
+        constexpr int W = 1920;
+        constexpr int H = 4;
+        std::vector<uint8_t> yPlane(W * H, 128);
+        std::vector<uint8_t> uvPlane(W * (H / 2), 128);
+        for (int r = 0; r < H / 2; ++r) {
+            for (int x = 960; x < W; x += 2) {
+                uvPlane[r * W + x + 0] = 128;  // U
+                uvPlane[r * W + x + 1] = 180;  // V (moderate red, unclipped at Y=128)
+            }
+        }
+        std::vector<uint32_t> dst(W, 0);
+        convertNv12Row1080<false>(k, yPlane.data(), uvPlane.data(), W, W, 1, 0, dst.data());
+        for (int x = 0; x < W; ++x) CHECK(alpha(dst[x]) == 0xFF);
+        // Pixel 958 is neutral even pair; 960 is red even pair;
+        // odd pixel 959 must sit near the exact midpoint (not duplicated nearest-neighbor).
+        const int rLeft = red(dst[958]);
+        const int rMid = red(dst[959]);
+        const int rRight = red(dst[960]);
+        CHECK(rRight > rLeft + 80);
+        CHECK(rMid > rLeft + 30 && rMid < rRight - 30);
+        (void)green;
+        (void)blue;
+    }
+
+    // 2. CAS-lite luma sharpening boosts edge contrast and clamps extreme overshoot safely.
+    {
+        constexpr int W = 1920;
+        constexpr int H = 4;
+        std::vector<uint8_t> yPlane(W * H, 60);
+        std::vector<uint8_t> uvPlane(W * (H / 2), 128);
+        for (int r = 0; r < H; ++r) {
+            for (int x = 960; x < W; ++x) yPlane[r * W + x] = 180;
+        }
+        std::vector<uint32_t> base(W, 0), med(W, 0), high(W, 0);
+        convertNv12Row1080<false>(k, yPlane.data(), uvPlane.data(), W, W, 1, 0, base.data());
+        convertNv12Row1080<false>(k, yPlane.data(), uvPlane.data(), W, W, 1, 128, med.data());
+        convertNv12Row1080<false>(k, yPlane.data(), uvPlane.data(), W, W, 1, 256, high.data());
+        // Edge contrast strictly increases with sharpness (dark side darker, bright side brighter).
+        CHECK(red(med[959]) < red(base[959]));
+        CHECK(red(med[960]) > red(base[960]));
+        CHECK(red(high[959]) <= red(med[959]));
+        CHECK(red(high[960]) >= red(med[960]));
+
+        // Pure 0 -> 255 edge must never wrap around or overflow int16.
+        for (int r = 0; r < H; ++r) {
+            for (int x = 0; x < 960; ++x) yPlane[r * W + x] = 0;
+            for (int x = 960; x < W; ++x) yPlane[r * W + x] = 255;
+        }
+        convertNv12Row1080<false>(k, yPlane.data(), uvPlane.data(), W, W, 1, 256, high.data());
+        CHECK(red(high[959]) == 0);
+        CHECK(red(high[960]) == 255);
+    }
+
+    // 3. Bilinear 720p -> 1080p triple-row emits true vertical & horizontal midpoints.
+    {
+        constexpr int W = 1280;
+        constexpr int H = 4;
+        std::vector<uint8_t> yPlane(W * H, 0);
+        std::vector<uint8_t> uvPlane(W * (H / 2), 128);
+        for (int x = 0; x < W; ++x) {
+            yPlane[0 * W + x] = (x % 2 == 0) ? 40 : 120;   // sy0 alternating dark/mid
+            yPlane[1 * W + x] = (x % 2 == 0) ? 160 : 220;  // sy1 brighter alternating
+        }
+        std::vector<uint32_t> row0(1920, 0), row1(1920, 0), row2(1920, 0);
+        convertNv12TripleRow720to1080<false>(k, yPlane.data(), uvPlane.data(), W, W, 0, 1, 0,
+                                             row0.data(), row1.data(), row2.data());
+        for (int x = 0; x < 1920; ++x) {
+            CHECK(alpha(row0[x]) == 0xFF);
+            CHECK(alpha(row1[x]) == 0xFF);
+            CHECK(alpha(row2[x]) == 0xFF);
+        }
+        // Horizontal midpoint at dx=1 must lie strictly between dx=0 (p0) and dx=2 (p1).
+        CHECK(red(row0[1]) > red(row0[0]) + 20 && red(row0[1]) < red(row0[2]) - 20);
+        // Vertical midpoint row1[0] must lie strictly between row0[0] and row2[0].
+        CHECK(red(row1[0]) > red(row0[0]) + 40 && red(row1[0]) < red(row2[0]) - 40);
+    }
+#endif
+}
+
 void runMediaTests() {
     testAutoDeband();
     testAudioEncoder();
@@ -2111,4 +2203,5 @@ void runMediaTests() {
     testVideoDecoderHevc();
     testH264LoopPlayer();
     testLoftAudioToggleAndLoudnessAndSfxResilience();
+    testPs4VideoQualityFilters();
 }

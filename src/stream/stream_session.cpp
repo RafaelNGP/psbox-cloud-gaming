@@ -1336,11 +1336,12 @@ struct StreamSession::Impl {
         // Video: H.264 only.
         rtc::Description::Video v("1", rtc::Description::Direction::RecvOnly);
         if (platform::isPS4()) {
-            // On PS4, prefer Level 4.2 (1080p60) before 5.1 so the hardware
-            // decoder does not reject High@L5.1 or allocate oversized DPB buffers.
-            v.addH264Codec(100, "level-asymmetry-allowed=0;packetization-mode=1;profile-level-id=42e02a;max-fs=8704;max-mbps=522240");
-            v.addH264Codec(101, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a");
-            v.addH264Codec(102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a");
+            // On PS4, prefer High@L4.2 (1080p60 with 8x8 transform + CABAC) before
+            // Main and Constrained Baseline so libSceVideodec2 receives sharp
+            // GeForce NOW / xCloud encodes without exceeding L4.2 DPB bounds.
+            v.addH264Codec(100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a;max-fs=8704;max-mbps=522240");
+            v.addH264Codec(101, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a;max-fs=8704;max-mbps=522240");
+            v.addH264Codec(102, "level-asymmetry-allowed=0;packetization-mode=1;profile-level-id=42e02a;max-fs=8704;max-mbps=522240");
             v.addH264Codec(104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
             v.addH264Codec(106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f");
         } else if (platform::platformName() == "webOS") {
