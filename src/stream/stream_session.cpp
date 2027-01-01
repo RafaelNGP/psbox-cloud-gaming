@@ -1353,6 +1353,7 @@ struct StreamSession::Impl {
     }
 
     void addRemoteCandidatesList(const std::vector<xcloud::IceCandidate>& theirs, const std::string& bundleMid) {
+        size_t total = 0, nHost = 0, nSrflx = 0, nRelay = 0, nTeredo = 0;
         for (const auto& c : theirs) {
             if (c.candidate.find("end-of-candidates") != std::string::npos) continue;
             std::string mid = c.sdpMid.empty() ? bundleMid : c.sdpMid;
@@ -1364,14 +1365,28 @@ struct StreamSession::Impl {
                 parts.push_back(c.candidate.substr(p, e - p));
                 p = e + 1;
             }
+            ++total;
+            for (size_t i = 0; i + 1 < parts.size(); ++i) {
+                if (parts[i] == "typ") {
+                    if (parts[i + 1] == "host") ++nHost;
+                    else if (parts[i + 1] == "srflx") ++nSrflx;
+                    else if (parts[i + 1] == "relay") ++nRelay;
+                    break;
+                }
+            }
             std::string ipv4;
             int port = 0;
             if (parts.size() > 4 && decodeTeredo(parts[4], ipv4, port)) {
+                ++nTeredo;
                 XC_LOGI("teredo candidate -> port %d (and 9002)", port);
                 addRemoteCandidate("a=candidate:10 1 UDP 1 " + ipv4 + " 9002 typ host", mid);
                 addRemoteCandidate("a=candidate:11 1 UDP 1 " + ipv4 + " " + std::to_string(port) + " typ host", mid);
             }
             addRemoteCandidate(c.candidate, mid);
+        }
+        if (total > 0) {
+            XC_LOGI("webrtc: received %zu remote ICE candidate(s) (host=%zu srflx=%zu relay=%zu teredo=%zu)",
+                    total, nHost, nSrflx, nRelay, nTeredo);
         }
     }
 
